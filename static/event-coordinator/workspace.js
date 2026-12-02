@@ -195,6 +195,7 @@
   function importAliases(adapter){
     const aliases=new Map();
     for(const field of adapter.fields)for(const label of [field.key,field.label,...(field.aliases||[])])if(label&&!aliases.has(importKey(label)))aliases.set(importKey(label),field.key);
+    for(const label of adapter.ignoredHeaders||[])if(!aliases.has(importKey(label)))aliases.set(importKey(label),'');
     return aliases;
   }
   function detectImportDelimiter(raw,adapter){
@@ -216,6 +217,7 @@
   function refreshImportPreview(){
     const session=importSession;if(!session||session.busy)return;session.plan=null;importEl('apply').disabled=true;
     const {adapter,mapping,records,header,type}=session,rows=header?records.slice(1):records;
+    if(type==='cards')importEl('card-label-prefix').disabled=mapping.includes('label');
     const fieldByKey=new Map(adapter.fields.map(field=>[field.key,field]));
     const hiddenFields=new Set();
     if(ecPrivacyEnabled())mapping.forEach((key,index)=>{
@@ -282,7 +284,7 @@
   function closeMappedImport(force=false){
     if(importSession?.busy&&!force)return;
     importSequence++;importSession=null;if(mapDialog.open)mapDialog.close();
-    for(const key of ['text','file','custom'])importEl(key).value='';
+    for(const key of ['text','file','custom','card-group-name','card-label-prefix'])importEl(key).value='';
     for(const key of ['headings','sample','issues'])importEl(key).replaceChildren();
     importEl('source').textContent='';importEl('status').textContent='';
   }
@@ -290,6 +292,8 @@
     const adapter=mappedImportAdapters[type];if(!adapter||mapDialog.open)return;
     importSession={type,adapter,busy:false,raw:'',filename:'',records:[],mapping:[],manualHeader:false,preset:false,signature:''};
     importEl('title').textContent=adapter.title();importEl('preset').hidden=!adapter.preset;
+    importEl('card-destination').hidden=type!=='cards';
+    adapter.prepare?.();
     mapDialog.dataset.sourceType=type;
     if(adapter.preset)importEl('preset').textContent='Use '+adapter.preset.label;
     importEl('delimiter').value='auto';importEl('header').checked=true;
@@ -340,12 +344,17 @@
     {id:'ver-home',personId:'p-ver',person:'Veronica',label:'Home',firstName:'Veronica',lastName:'Sample',street:'900 Example Avenue',street2:'',city:'Example City',state:'OR',zip:'97035',country:'US',phone:'202-555-0111',email:'veronica@example.test',color:'veronica'}
   ];
   const ignoredAddressKeys=new Set();
-  const directoryAddresses=()=>addresses.filter(address=>!ignoredAddressKeys.has(address.id));
+  const placeholderPerson={id:'__placeholder__',name:'Placeholder'};
+  const placeholderPoolKey='placeholder-pool';
+  const placeholderAddresses=()=>addresses.filter(address=>address.placeholder===true);
+  const assignableAddressParents=()=>addresses.filter(address=>!ignoredAddressKeys.has(address.id));
+  const directoryAddresses=()=>assignableAddressParents().filter(address=>!address.placeholder);
   const shippingGroupKey=parentId=>'shipping-group:'+parentId;
   const allShippingDestinations=()=>addresses.flatMap(shippingDestinationOptions);
-  const directoryDestinations=()=>directoryAddresses().flatMap(shippingDestinationOptions);
+  const directoryDestinations=()=>assignableAddressParents().flatMap(shippingDestinationOptions);
   const activeAddresses=()=>directoryDestinations().filter(address=>address.active!==false);
-  const isDestinationChosen=(list,address)=>list.chosen.has(address.id)||list.chosen.has(shippingGroupKey(address.parentAddressId));
+  const isDestinationChosen=(list,address)=>address.placeholder?list.chosen.has(placeholderPoolKey):
+    list.chosen.has(address.id)||list.chosen.has(shippingGroupKey(address.parentAddressId));
   const unitAtEnd=/(?:^|[\s,])(?:(?:suite|ste|apartment|apt|unit)\.?(?:\s*#\s*|\s+)|#\s*)([a-z\d][\w/-]*)$/i;
   function streetLines(address,secondOverride){
     const street=address?.street||'',street2=address?.street2||'';
@@ -442,6 +451,8 @@
     return stored;
   }
   function shippingDestinationOptions(parent){
+    if(parent.placeholder)return [{...parent,person:placeholderPerson.name,personId:placeholderPerson.id,
+      parentAddressId:parent.id,shippingEnabled:true,active:true}];
     const available=parent.active!==false&&!parent.parcelMissing;
     const mainEnabled=parent.mainShippingEnabled!==false;
     const main={...parent,parentAddressId:parent.id,shippingEnabled:mainEnabled,active:available&&mainEnabled};
@@ -533,6 +544,7 @@
   const flagFields=new Set(['onlyCheckoutOnce','matchNameOnCardAndAddress']);
   const paymentColumns=[['holder','Cardholder'],['brand','Card type'],['number','Card number'],['month','Expiry month'],['year','Expiry year'],['cvv','Security code (CVV/CVC)'],['paymentType','Payment method']];
   const fieldLabels=new Map([...profileColumns,...paymentColumns,['sameBillingAndShippingAddress','Same billing and shipping flag']]);
+  fieldLabels.set('cleanupAddress','People & address');
   const profileFieldKeys=['nickname','group','email','login','card','notes',...flagFields];
   const billingFieldKeys=profileColumns.map(([key])=>key).filter(key=>key.startsWith('billing'));
   const shippingFieldKeys=profileColumns.map(([key])=>key).filter(key=>!profileFieldKeys.includes(key)&&!billingFieldKeys.includes(key));
@@ -610,10 +622,161 @@
   const makeList=(id,name,format)=>({id,name,format,sort:1,rows:[],chosen:new Set(),cards:new Set(),useUngroupedCards:false,disabledColumns:new Set(),pool:true,mode:'even',basis:'address',quantity:0,nicknameCounters:{},names:new Map(),edits:new Map(),seed:freshSeed()});
   const makeEvent=(id,name)=>({id,name,sharing:false,lists:[],selectedListId:null});
   const events=[];
-  let activeEvent=null,eventSerial=1;
+  let activeEvent=null,eventSerial=1,workspaceVersion=2;
+  let coordinatorMode='coordinator';
+  const modeEventIds=new Map();
+  const eventMode=event=>event?.mode==='cleanup'?'cleanup':'coordinator';
+  const modeEvents=()=>events.filter(event=>eventMode(event)===coordinatorMode);
+  function restoreModeEvent(){
+    const matches=modeEvents();
+    if(!matches.some(event=>event.id===activeEvent))activeEvent=matches.find(event=>event.id===modeEventIds.get(coordinatorMode))?.id??matches[0]?.id??null;
+  }
   const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const currentEvent=()=>events.find(e=>e.id===activeEvent)||null;
-  const currentList=()=>{const event=currentEvent();return event?.lists.find(list=>list.id===event.selectedListId)||null;};
+  const currentEvent=()=>events.find(e=>e.id===activeEvent&&eventMode(e)===coordinatorMode)||null;
+  const savedCurrentList=(event=currentEvent())=>event?.lists.find(list=>list.id===event.selectedListId)||null;
+  const customCachePrefix='event-coordinator.custom-accounts.v1:';
+  const customDrawingId='custom-list';
+  const customRecords=new Map();
+  let customProfileId='';
+  const currentList=()=>{
+    const event=currentEvent(),saved=savedCurrentList(event);
+    if(!saved)return saved;
+    const record=readCustomList(event,saved);
+    return record?.active?customListView(saved,record):saved;
+  };
+  function readCustomList(event,list){
+    if(!customProfileId)return null;
+    const key=customCachePrefix+customProfileId+':'+event.id+':'+list.id;
+    if(!customRecords.has(key)){
+      let cached;
+      try{cached=JSON.parse(localStorage.getItem(key));}catch{}
+      const emails=Array.isArray(cached?.emails)?cached.emails.slice(0,100000)
+        .filter(email=>typeof email==='string'&&email.length<=254&&!email.includes(':')&&isRetailEmail(email)):[];
+      const seen=new Set(),unique=emails.filter(email=>{
+        const login=normalized(email);if(seen.has(login))return false;
+        seen.add(login);return true;
+      });
+      const config=cached?.config&&typeof cached.config==='object'?cached.config:null;
+      customRecords.set(key,{key,emails:unique,active:unique.length>0&&cached.active===true,config,
+        configuration:JSON.stringify(config),nextId:0,view:null,cacheFailed:false});
+    }
+    return customRecords.get(key);
+  }
+  function customListView(saved,record){
+    if(!record.view){
+      const config=record.config||{};
+      const strings=(values,fallback)=>Array.isArray(values)?values.filter(value=>typeof value==='string'):fallback;
+      record.view={...saved,rows:[],names:new Map(),edits:new Map(),nicknameCounters:{},lastAssignments:[],
+        chosen:new Set(strings(config.chosen,saved.chosen)),cards:new Set(strings(config.cards,saved.cards)),
+        disabledColumns:new Set(strings(config.disabledColumns,saved.disabledColumns)),
+        cardGroupNames:strings(config.cardGroupNames,selectedCardGroups(saved).map(group=>group.name)),
+        useUngroupedCards:typeof config.useUngroupedCards==='boolean'?config.useUngroupedCards:saved.useUngroupedCards,
+        quantity:Number.isInteger(config.quantity)&&config.quantity>=0&&config.quantity<=100000?config.quantity:record.emails.length,
+        retailer:supportedRetailers.includes(config.retailer)?config.retailer:saved.retailer,
+        format:Object.hasOwn(formatNames,config.format)?config.format:saved.format,
+        basis:['address','person'].includes(config.basis)?config.basis:saved.basis,
+        mode:['even','random'].includes(config.mode)?config.mode:saved.mode,
+        pool:true,accountGroupIds:null,customRecord:record,customAccounts:[]};
+      if(saved.cleanupWins){
+        const view=record.view;
+        view.cleanupWins=[];
+        view.cleanupLayout=['bulk','individual'].includes(config.cleanupLayout)?config.cleanupLayout:saved.cleanupLayout;
+        view.cleanupLimit=Number.isInteger(config.cleanupLimit)&&config.cleanupLimit>=1&&config.cleanupLimit<=100?config.cleanupLimit:saved.cleanupLimit;
+        const prefix=typeof config.cleanupNickname==='string'?config.cleanupNickname.trim().slice(0,512):'';
+        view.cleanupNicknames=new Map(prefix?[[customDrawingId,prefix]]:[]);
+      }
+      updateCustomAccounts(record,true);
+    }
+    record.view.name=saved.name;
+    return record.view;
+  }
+  function updateCustomAccounts(record,restore=false){
+    const view=record.view,previous=new Map(view.customAccounts.map(account=>[normalized(account.email),account.id]));
+    view.customAccounts=record.emails.map(email=>({id:previous.get(normalized(email))??--record.nextId,email,username:''}));
+    if(!view.cleanupWins)return;
+    const existing=new Map(view.cleanupWins.map(win=>[win.id,win]));
+    const stored=restore&&Array.isArray(record.config?.cleanupAssignments)?record.config.cleanupAssignments:[];
+    view.cleanupWins=view.customAccounts.map(({id,email},index)=>{
+      const saved=existing.get(id)||stored[index];
+      const win={id,email,drawingId:customDrawingId,title:'Custom list',retailer:normalized(view.retailer||'Target')};
+      for(const key of ['addressId','cardGroupId']){
+        if(typeof saved?.[key]==='string'||saved?.[key]===null)win[key]=saved[key];
+      }
+      return win;
+    });
+    // Rebuild Individual from the last visible allocation, as we do for drawing winnings.
+    if(restore)view.rows=view.cleanupWins.map(({id},index)=>({
+      accountId:id,addressId:typeof stored[index]?.previousAddress==='string'?stored[index].previousAddress:null,
+      card:typeof stored[index]?.previousCard==='string'?stored[index].previousCard:''
+    }));
+  }
+  function customCleanupConfig(list){
+    const rows=new Map(list.rows.map(row=>[row.accountId,row]));
+    return {
+      cleanupLayout:list.cleanupLayout,cleanupLimit:list.cleanupLimit,cleanupNickname:list.cleanupNicknames.get(customDrawingId)||'',
+      cleanupAssignments:list.cleanupWins.map(win=>{
+        const choice={},row=rows.get(win.id);
+        for(const key of ['addressId','cardGroupId'])if(Object.hasOwn(win,key))choice[key]=win[key];
+        if(row?.addressId&&row.addressId!==unassignedCleanupAddress.id)choice.previousAddress=row.addressId;
+        if(row?.card)choice.previousCard=row.card;
+        return Object.keys(choice).length?choice:null;
+      })
+    };
+  }
+  function writeCustomList(record){
+    try{
+      if(record.emails.length)localStorage.setItem(record.key,JSON.stringify({
+        emails:record.emails,active:record.active,config:record.config}));
+      else localStorage.removeItem(record.key);
+      record.cacheFailed=false;
+    }catch{record.cacheFailed=true;}
+  }
+  function rememberCustomConfig(list,force=false){
+    const record=list.customRecord;
+    if(!record)return;
+    const config={chosen:[...list.chosen],cards:[...list.cards],disabledColumns:[...list.disabledColumns],
+      cardGroupNames:(list.cardGroupNames||[]),useUngroupedCards:list.useUngroupedCards,quantity:requestedProfiles(list),
+      retailer:list.retailer,format:list.format,basis:list.basis,mode:list.mode,
+      ...(list.cleanupWins?customCleanupConfig(list):{})};
+    const snapshot=JSON.stringify(config);
+    if(!force&&snapshot===record.configuration)return;
+    record.config=config;record.configuration=snapshot;writeCustomList(record);
+  }
+  function applyCustomEmails(emails){
+    const event=currentEvent(),saved=savedCurrentList(event);
+    if(!saved||!emails.length)return;
+    const record=readCustomList(event,saved);if(!record)return;
+    const view=customListView(saved,record);
+    record.emails=emails;record.active=true;
+    updateCustomAccounts(record);view.quantity=emails.length;
+    rememberCustomConfig(view,true);renderView();
+  }
+  function leaveCustomList(clear=false){
+    const event=currentEvent(),list=savedCurrentList(event);
+    if(!list)return;
+    const record=readCustomList(event,list);if(!record)return;
+    record.active=false;
+    if(clear){record.emails=[];record.config=null;record.configuration='null';record.view=null;record.nextId=0;}
+    writeCustomList(record);renderView();
+    if(record.cacheFailed)get('ec-status').textContent='This browser could not update its custom list cache.';
+  }
+  const customDialog=window.createCoordinatorCustomListDialog({root,apply:applyCustomEmails,
+    useSaved:()=>leaveCustomList(),clear:()=>leaveCustomList(true)});
+  function openCustomList(){
+    const event=currentEvent(),list=savedCurrentList(event);
+    if(!list)return;
+    const record=readCustomList(event,list);
+    if(record)customDialog.open(record.emails,record.active,{savedLabel:list.cleanupWins?'Close custom list':'Use saved accounts'});
+  }
+  get('ec-custom-list').addEventListener('click',openCustomList);
+  get('ec-cleanup-custom-list').addEventListener('click',openCustomList);
+  window.addEventListener('storage',event=>{
+    if(!customProfileId||!event.key?.startsWith(customCachePrefix+customProfileId+':'))return;
+    customRecords.delete(event.key);
+    const active=currentEvent(),list=savedCurrentList(active);
+    if(list&&event.key===customCachePrefix+customProfileId+':'+active.id+':'+list.id
+      &&!get('ec-coordinator-view').hidden&&!get('ec-custom-account-dialog').open&&!get('ec-export-dialog').open)renderView(false);
+  });
   const billingFields={firstName:'billingFirstName',lastName:'billingLastName',phone:'billingPhone',street:'billingStreet',street2:'billingStreet2',street3:'billingStreet3',city:'billingCity',state:'billingState',zip:'billingZip',country:'billingCountry'};
   function profilePhone(value,country){
     const original=String(value??''),local=original.trim().match(/^\+1[ .-]*([\d(][\d ().-]*)$/);
@@ -720,6 +883,35 @@
     counts.set(addressId,number);
     return number;
   }
+  const isRetailEmail=value=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  function retailLoginFields(email='',username=''){
+    email=(email||'').trim();username=(username||'').trim();
+    if(!isRetailEmail(username))return {email,username,conflictingEmail:false};
+    // Generic login columns and older account records may hold an email in Username.
+    return {email:email||username,username:'',conflictingEmail:!!email&&normalized(email)!==normalized(username)};
+  }
+  function retailLoginKeys(account){
+    return [...new Set([account?.email,account?.username].filter(value=>typeof value==='string').map(normalized).filter(Boolean))];
+  }
+  function addedRetailLoginKeys(account,next){
+    const previous=new Set(retailLoginKeys(account));
+    return retailLoginKeys(next).filter(key=>!previous.has(key));
+  }
+  function uniqueRetailAccounts(candidates,assigned=[]){
+    const ids=new Set(),used=new Map();
+    const logins=account=>{
+      const retailer=normalized(account.retailer);
+      if(!used.has(retailer))used.set(retailer,new Set());
+      return used.get(retailer);
+    };
+    const claim=(account,keys,taken)=>{ids.add(account.id);for(const key of keys)taken.add(key);};
+    for(const account of assigned)claim(account,retailLoginKeys(account),logins(account));
+    return candidates.filter(account=>{
+      const keys=retailLoginKeys(account),taken=logins(account);
+      if(ids.has(account.id)||keys.some(key=>taken.has(key)))return false;
+      claim(account,keys,taken);return true;
+    });
+  }
   function buildRow(list,account,address,card,addressNumber,previewSuffix,sourceAccountId=account?.id??null){
     const key=account?account.id+':'+address.id:null;
     if(previewSuffix===undefined&&!list.names.has(key)){
@@ -737,16 +929,18 @@
       list.edits.set(account.id,edits);
       list.edits.delete(draftKey);
     }
+    const addressLabel=addressName(address),sequence='#'+String(addressNumber).padStart(2,'0');
+    const nicknameForLabel=label=>[address.person,label,sequence].filter(Boolean).join(' ');
     const row={accountId:account?.id??null,sourceAccountId,draftKey:previewSuffix===undefined?null:draftKey,addressId:address.id,parentAddressId:address.parentAddressId,color:address.color,
-      nickname:[address.person,addressName(address),'#'+String(addressNumber).padStart(2,'0')].filter(Boolean).join(' '),card,
+      nickname:nicknameForLabel(addressLabel),card,
       phone:address.phone||'',...recipient,
       shippingSource:{street:address.street,street2:address.street2},street3:address.street3||'',city:address.city,state:address.state,zip:address.zip,country:address.country,
       billingSource:cardBilling.get(cardIds.get(card))||address.billing,group:'',notes:'',onlyCheckoutOnce:false,matchNameOnCardAndAddress:false,...edits};
-    // Old sheet edits can contain contact details. The current assignment owns the profile email.
-    row.accountEmail=(account?.email||'').trim();
-    row.email=row.accountEmail;
-    const username=(account?.username||'').trim();
-    row.login=username.toLowerCase()===row.email.toLowerCase()?'':username;
+    const compactLabel=compactNicknameAddressLabel(addressLabel);
+    if(compactLabel!==addressLabel)row.compactAddressNickname=nicknameForLabel(compactLabel);
+    // The assigned account owns checkout identity, including older saved sheet edits.
+    const {email,username}=retailLoginFields(account?.email,account?.username);
+    row.accountEmail=email;row.email=email;row.login=username;
     row.country=row.country||'US';
     row.phone=profilePhone(row.phone,row.country);
     if('firstName' in edits||'lastName' in edits)row.shippingName=[row.firstName,row.lastName].filter(Boolean).join(' ');
@@ -784,29 +978,54 @@
   function refreshSourceRows(changedAddressId,onlyList){
     const byId=new Map(allShippingDestinations().map(address=>[address.id,address])),accountById=new Map(masterAccounts.map(account=>[account.id,account]));
     for(const list of onlyList?[onlyList]:events.flatMap(event=>event.lists)){
-      const counts=new Map();
+      if(list.cleanupWins){rebuildCleanupList(list);continue;}
+      const counts=new Map(),accounts=list.customAccounts?new Map(list.customAccounts.map(account=>[account.id,account])):accountById;
       list.rows=list.rows.map(row=>{
         const number=nextAddressNumber(counts,row.addressId);
         if(changedAddressId&&row.parentAddressId!==changedAddressId&&row.addressId!==changedAddressId)return row;
-        const address=byId.get(row.addressId);const account=accountById.get(row.accountId);return address&&account?buildRow(list,account,address,row.card,number):row;
+        const address=byId.get(row.addressId);const account=accounts.get(row.accountId);return address&&account?buildRow(list,account,address,row.card,number):row;
       });
     }
   }
   function otherListAccounts(event,list){
-    return new Set(event.lists.filter(item=>item!==list).flatMap(item=>item.rows.map(row=>row.accountId)));
+    return committedAccountIds(event.lists.filter(item=>item!==list));
+  }
+  function committedAccountIds(lists){
+    const ids=new Set();
+    for(const list of lists)for(const row of list.rows)if(!row.pending&&row.accountId!=null)ids.add(row.accountId);
+    return ids;
+  }
+  function retainedAccounts(event,list,rows=list.rows){
+    if(!rows.length)return [];
+    if(list.customAccounts){
+      const byId=new Map(list.customAccounts.map(account=>[account.id,account]));
+      return rows.map(row=>byId.get(row.accountId)).filter(Boolean);
+    }
+    const byId=new Map(masterAccounts.map(account=>[account.id,account]));
+    const usedElsewhere=event.sharing?[]:[...otherListAccounts(event,list)].map(id=>byId.get(id)).filter(Boolean);
+    const matching=rows.filter(row=>!row.pending).map(row=>byId.get(row.accountId)).filter(account=>
+      account&&accountMatchesPool(account,list,true)&&retailLoginKeys(account).length);
+    return uniqueRetailAccounts(matching,usedElsewhere);
   }
   function available(event=currentEvent(),list=currentList()){
     if(!list?.pool||!event)return[];
-    const sources=event.sharing?[list]:event.lists;
-    const used=new Set(sources.flatMap(item=>item.rows.map(row=>row.accountId)));
-    return masterAccounts.filter(account=>managedRetailAccount(account)&&accountMatchesPool(account,list)&&!used.has(account.id));
+    if(list.customAccounts){
+      const used=committedAccountIds([list]);
+      return list.customAccounts.filter(account=>!used.has(account.id));
+    }
+    const used=committedAccountIds(event.sharing?[list]:event.lists),assigned=[],eligible=[];
+    for(const account of masterAccounts){
+      if(used.has(account.id))assigned.push(account);
+      else if(managedRetailAccount(account)&&accountMatchesPool(account,list)&&retailLoginKeys(account).length)eligible.push(account);
+    }
+    return uniqueRetailAccounts(eligible,assigned);
   }
   function seededRandom(seed){let value=seed>>>0;return()=>{value=(value+0x6d2b79f5)>>>0;let mixed=Math.imul(value^(value>>>15),1|value);mixed^=mixed+Math.imul(mixed^(mixed>>>7),61|mixed);return((mixed^(mixed>>>14))>>>0)/4294967296;};}
   function shuffle(values,random){const result=[...values];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
   let rememberTabView=()=>{};
   function storeView(){rememberTabView();if(window.openai?.setWidgetState)window.openai.setWidgetState({modelContent:{preview:'event-coordinator',eventId:activeEvent,listId:currentList()?.id||null},privateContent:null}).catch(()=>{});}
   function hierarchyStrip(kind){return get(kind==='event'?'ec-event-buttons':'ec-list-buttons');}
-  function hierarchyRecords(kind){return kind==='event'?events:currentEvent()?.lists||[];}
+  function hierarchyRecords(kind){return kind==='event'?modeEvents():currentEvent()?.lists||[];}
   function renderStrip(kind,records,selectedId){
     const strip=hierarchyStrip(kind),key=JSON.stringify(records.map(item=>item.id));
     if(strip.dataset.structure!==key){
@@ -830,12 +1049,13 @@
     return requestedProfiles(list)>list.rows.length&&options.some(address=>isDestinationChosen(list,address))?requestedProfiles(list):list.rows.length;
   }
   function updateHierarchyCounts(){
-    const options=activeAddresses();
+    const options=activeAddresses(),selected=currentList(),saved=savedCurrentList();
+    const count=list=>displayedCount(list===saved?selected:list,options);
     for(const kind of ['event','list']){
       const records=hierarchyRecords(kind),tabs=hierarchyStrip(kind).querySelectorAll('[role=tab]');
       for(const [index,tab] of tabs.entries()){
         const item=records[index];if(!item)continue;
-        const n=kind==='event'?item.lists.reduce((sum,list)=>sum+displayedCount(list,options),0):displayedCount(item,options);
+        const n=kind==='event'?item.lists.reduce((sum,list)=>sum+count(list),0):count(item);
         tab.querySelector('.ec-count').textContent=n.toLocaleString();
         tab.title=item.name+' · '+n.toLocaleString()+(n===1?' profile':' profiles');
       }
@@ -843,7 +1063,7 @@
   }
   function renderEvents(){
     const event=currentEvent();
-    renderStrip('event',events,activeEvent);
+    renderStrip('event',modeEvents(),activeEvent);
     renderStrip('list',event?.lists||[],event?.selectedListId);
     updateHierarchyCounts();
   }
@@ -914,7 +1134,10 @@
   function syncAddressPicker(){
     for(const box of get('ec-address-options').querySelectorAll('input')){
       const {parent,destinationGroup,address}=box.dataset;
-      if(address){
+      if(parent===placeholderPerson.id){
+        box.checked=!!addressPickerList?.chosen.has(placeholderPoolKey);
+        box.indeterminate=false;
+      }else if(address){
         box.checked=!!addressPickerList&&(addressPickerList.chosen.has(address)||addressPickerList.chosen.has(shippingGroupKey(box.dataset.owner)));
       }else{
         const stats=addressPickerCounts.get(parent?'p:'+parent:'g:'+destinationGroup);
@@ -950,12 +1173,28 @@
   },syncAccountPicker);
   const cardPicker=pickerWindow('ec-card-options',row=>cardBadge(row.attr,row.name,row.count),syncCardBadgeState,
     row=>row.count>0||(row.group?cardBadgeSelection.has(row.group):usingLooseCards));
+  function showAccountCapacity(requested=0,eligible=0,custom=false){
+    const warning=get('ec-account-capacity'),shortage=requested-eligible;
+    const unit=custom?(eligible===1?'custom email':'custom emails'):(eligible===1?'eligible retail account':'eligible retail accounts');
+    const message=shortage>0?`Only ${eligible.toLocaleString()} ${unit} for ${requested.toLocaleString()} requested ${requested===1?'profile':'profiles'}. ${shortage.toLocaleString()} more needed.`:'';
+    warning.hidden=!message;
+    if(warning.textContent!==message)warning.textContent=message;
+  }
   function counts(){
     const event=currentEvent(),list=currentList();if(!list)return;
+    get('ec-sheet-save-caption').textContent=list.customAccounts?'Custom list settings stay in this browser':'Cell edits are saved in this list';
+    if(list.cleanupWins){countCleanup(list);return;}
     const pool=available(),count=list.rows.length;
-    const retailer=list.retailer||'Target',savedAccounts=masterAccounts.filter(a=>managedRetailAccount(a)&&accountMatchesPool(a,list)).length;
-    get('ec-list-retailer').value=retailer;get('ec-pool-title').textContent='Select retail accounts';get('ec-pool-caption').textContent='Use saved '+retailer+' accounts';
-    const groups=accountGroups.filter(g=>g.retailer===retailer),ids=list.accountGroupIds;
+    const custom=Boolean(list.customAccounts),retailer=list.retailer||'Target';
+    const savedAccounts=custom?list.customAccounts.length:uniqueRetailAccounts(masterAccounts.filter(account=>
+      managedRetailAccount(account)&&accountMatchesPool(account,list)&&retailLoginKeys(account).length)).length;
+    if(list.pool)showAccountCapacity(requestedProfiles(list),retainedAccounts(event,list).length+pool.length,custom);
+    else showAccountCapacity();
+    get('ec-list-retailer').value=retailer;get('ec-pool-title').textContent=custom?'Select retailer':'Select retail accounts';get('ec-pool-caption').textContent='Use saved '+retailer+' accounts';
+    get('ec-custom-list').textContent=custom?'Edit custom list':'Custom list';
+    get('ec-pool').closest('label').hidden=custom;get('ec-sharing').closest('label').hidden=custom;
+    get('ec-account-group-options').hidden=custom;
+    const groups=custom?[]:accountGroups.filter(g=>g.retailer===retailer),ids=list.accountGroupIds;
     accountPoolIds=poolMembership(ids);
     if(previousPoolRetailer!==retailer||previousAccountOptions.length!==groups.length||
       groups.some((group,i)=>group.id!==previousAccountOptions[i].id||group.name!==previousAccountOptions[i].name)){
@@ -964,14 +1203,21 @@
       accountPicker.set(groups.length?[{name:'All '+retailer},...previousAccountOptions]:[],switched);
     }else accountPicker.sync();
     const labels=ids==null?[retailer]:groups.filter(g=>accountPoolIds.has(g.id)).map(group=>group.name);
-    const accountChips=get('ec-account-chips'),poolLabel=list.pool?labels.join(' + ')+(labels.length?' · ':'')+savedAccounts.toLocaleString()+' accounts':'';
+    const accountChips=get('ec-account-chips');
+    const poolLabel=custom?'Custom list · '+savedAccounts.toLocaleString()+(savedAccounts===1?' email':' emails'):
+      list.pool?labels.join(' + ')+(labels.length?' · ':'')+savedAccounts.toLocaleString()+' accounts':'';
     if(accountChips.dataset.poolLabel!==poolLabel){
       accountChips.dataset.poolLabel=poolLabel;accountChips.innerHTML=poolLabel?chip('pool',retailer,poolLabel,'ec-account-pool'):'';
     }
     updateHierarchyCounts();
-    get('ec-account-count').textContent=count.toLocaleString()+' assigned here · '+pool.length.toLocaleString()+' unused '+(event.sharing?'in this list':'in this event');
-    get('ec-select-unused').disabled=!pool.length;
-    get('ec-basis').disabled=list.mode==='random';conflict();
+    rememberCustomConfig(list);
+    get('ec-account-count').textContent=count.toLocaleString()+' assigned here · '+pool.length.toLocaleString()+' unused '+
+      (custom||event.sharing?'in this list':'in this event')+(list.customRecord?.cacheFailed?' · browser cache unavailable':'');
+    const selectUnused=get('ec-select-unused');
+    selectUnused.textContent=custom?'Use all custom emails':'Select all unused accounts';
+    selectUnused.disabled=custom?requestedProfiles(list)===savedAccounts:!pool.length;
+    get('ec-basis').disabled=list.mode==='random';
+    if(custom)get('ec-conflict').hidden=true;else conflict();
     const missing=!list.pool?'Select a retail account pool.':!activeAddresses().some(address=>isDestinationChosen(list,address))?'Select an address.':!list.cards.size?'Select a card group.':list.quantity<1?'Set the number of profiles to start this list.':'No unused accounts available.';
     const shown=sheetRows.length,pending=shown-count;
     get('ec-empty').hidden=shown>0;get('ec-empty').textContent=Number(list.quantity)>100000?'A list supports up to 100,000 profiles.':missing;
@@ -979,6 +1225,26 @@
     get('ec-rendered-count').textContent=shown.toLocaleString()+(shown===1?' profile':' profiles');
     const exportButton=get('ec-open-export');
     exportButton.disabled=!shown;exportButton.title=shown?'':'Add profiles to export this list.';
+  }
+  function countCleanup(list){
+    showAccountCapacity();
+    const count=sheetRows.length,overflow=list.cleanupOverflow;
+    const incomplete=sheetRows.filter(row=>row.addressId===unassignedCleanupAddress.id||!row.card).length;
+    const capacity=get('ec-cleanup-capacity');
+    capacity.hidden=!overflow;
+    capacity.textContent=overflow?overflow.toLocaleString()+(overflow===1?' account still needs':' accounts still need')+
+      ' an address. The limit is '+list.cleanupLimit+' per address.':'';
+    get('ec-cleanup-custom-list').textContent=list.customAccounts?'Edit custom list':'Custom list';
+    get('ec-cleanup-win-count').textContent=count?count.toLocaleString()+(count===1?' account':' accounts'):'';
+    rememberCustomConfig(list);
+    get('ec-conflict').hidden=true;get('ec-basis').disabled=false;
+    get('ec-empty').hidden=!!count;get('ec-empty').textContent='Open Custom list to paste checkout accounts.';
+    get('ec-live-status').textContent=(incomplete?incomplete.toLocaleString()+' need an address or card':'Live sheet')+
+      (list.customRecord?.cacheFailed?' · browser cache unavailable':'');
+    get('ec-rendered-count').textContent=count.toLocaleString()+(count===1?' profile':' profiles');
+    const exportButton=get('ec-open-export');
+    exportButton.disabled=!count;exportButton.title=count?'':'Add accounts to export this list.';
+    updateHierarchyCounts();
   }
   function drawCardGroups(){
     groupsForCard.clear();
@@ -1069,14 +1335,22 @@
       if(!list.cards.size&&!groups.length&&!list.useUngroupedCards)return;
       recipes.push({event,list,groups,singles:additionalCardSelection(list,groups,list.useUngroupedCards?loose:[])});
     }
-    // An event or list waiting for Undo should follow the same inventory edits.
+    visitProfileLists(capture);
+    return recipes;
+  }
+  function visitProfileLists(visit){
+    // Reconcile saved lists, browser-local lists open in this tab, and records available through Undo.
     const parents=[...events,...deletedHierarchyItems.filter(entry=>entry.kind==='event').map(entry=>entry.item)];
-    for(const event of parents)for(const list of event.lists)capture(event,list);
+    const visitList=(event,list)=>{
+      visit(event,list);
+      const local=customRecords.get(customCachePrefix+customProfileId+':'+event.id+':'+list.id)?.view;
+      if(local)visit(event,local);
+    };
+    for(const event of parents)for(const list of event.lists)visitList(event,list);
     for(const entry of deletedHierarchyItems)if(entry.kind==='list'){
       const event=parents.find(parent=>parent.id===entry.parentId);
-      if(event)capture(event,entry.item);
+      if(event)visitList(event,entry.item);
     }
-    return recipes;
   }
   function refreshCardRecipes(recipes,renamedFrom,renamedTo){
     const loose=ungroupedCardLabels(),currentGroups=new Set(cardGroups);
@@ -1084,7 +1358,7 @@
       // Deleting a named group leaves its existing card assignments available.
       const selected=cardsFromPools(groups,list.useUngroupedCards?loose:[],singles.map(label=>label===renamedFrom?renamedTo:label));
       list.cardGroupNames=groups.filter(group=>currentGroups.has(group)).map(group=>group.name);
-      if(setCardPoolMembers(list,selected))rebuildList(event,list);
+      if(setCardPoolMembers(list,selected)){rebuildList(event,list);rememberCustomConfig(list);}
     }
   }
   drawCardGroups();
@@ -1096,7 +1370,12 @@
   }
   function addressSelectionChips(list,options){
     const seenGroups=new Set(),chips=[],parents=new Map(addresses.map(parent=>[parent.id,parent]));
+    if(list.chosen.has(placeholderPoolKey)){
+      const count=addressPickerCounts.get('p:'+placeholderPerson.id)?.[1]||0;
+      chips.push([placeholderPoolKey,placeholderPerson.name+' ('+count+')','ec-home']);
+    }
     for(const address of options){
+      if(address.placeholder)continue;
       const group=shippingGroupKey(address.parentAddressId);
       if(list.chosen.has(group)){
         if(seenGroups.has(group))continue;
@@ -1120,7 +1399,16 @@
     const options=activeAddresses();
     updateAddressPickerSelection(list,options);addressChips.set(addressSelectionChips(list,options));
     get('ec-card-chips').innerHTML=previousCardSelectionChip(list);
-    syncCardGroups(list);if(rebuild||reconcile&&listNeedsRebuild(event,list,options))refreshLive();else{renderRows();counts();}
+    syncCardGroups(list);
+    if(list.cleanupWins){
+      root.dataset.cleanupLayout=list.cleanupLayout;
+      get('ec-cleanup-bulk').setAttribute('aria-pressed',String(list.cleanupLayout==='bulk'));
+      get('ec-cleanup-individual').setAttribute('aria-pressed',String(list.cleanupLayout==='individual'));
+      get('ec-cleanup-limit').value=String(list.cleanupLimit);
+      get('ec-cleanup-prefix-control').hidden=!list.customAccounts;
+      get('ec-cleanup-prefix').value=list.cleanupNicknames.get(customDrawingId)||'';
+    }
+    if(list.cleanupWins||list.customAccounts||rebuild||reconcile&&listNeedsRebuild(event,list,options))refreshLive();else{renderRows();counts();}
   }
   const columnsDialog=get('ec-columns-dialog');
   let columnsOwner=null,fieldCounts=new Map();
@@ -1168,13 +1456,14 @@
     const list=currentList();
     if(list&&list===columnsOwner){
       list.disabledColumns=uncheckedFields();
-      renderRows();saveCoordinatorChange({immediate:true});
+      renderRows();rememberCustomConfig(list);saveCoordinatorChange({immediate:true});
     }
     columnsDialog.close();
   });
   columnsDialog.addEventListener('close',()=>{columnsOwner=null;fieldCounts.clear();});
   function setupColumns(list){
-    visibleColumns=profileColumns.filter(([key])=>!list.disabledColumns.has(key));
+    const columns=list.cleanupWins?[...profileColumns.slice(0,2),['cleanupAddress','People & address'],...profileColumns.slice(2)]:profileColumns;
+    visibleColumns=columns.filter(([key])=>!list.disabledColumns.has(key));
     const heads=get('ec-column-heads'),signature=visibleColumns.map(([key])=>key).join('|');
     if(heads.dataset.layout===signature&&heads.children.length===visibleColumns.length)return;
     heads.dataset.layout=signature;
@@ -1366,6 +1655,10 @@
     const identity=row.pending?'data-pending aria-label="Pending profile"':'data-account="'+row.accountId+'"';
     return '<tr class="ec-'+esc(row.color)+'" '+identity+' data-sheet-key="'+esc(rowKey)+'" data-sheet-index="'+index+'" aria-rowindex="'+(index+2)+'">'+visibleColumns.map(([key,label])=>{
       const value=esc(sheetCellText(row,key));
+      if(row.cleanupWinner&&(key==='cleanupAddress'||key==='card')){
+        const what=key==='card'?'card group':'person and address';
+        return '<td><button type="button" class="ec-cleanup-assignment" data-cleanup-assignment="'+row.accountId+'" aria-label="Assign '+what+' for profile '+(index+1)+'">'+(value||(key==='card'?'Choose card group':'Choose address'))+'</button></td>';
+      }
       if(readOnlyFields.has(key)){
         const missing=key==='email'&&!row.email||key==='card'&&row.pending&&!row.card;
         return '<td><span class="ec-static-cell'+(missing?' ec-missing-value':'')+'" data-field="'+key+'">'+value+'</span></td>';
@@ -1505,6 +1798,9 @@
     const event=currentEvent(),list=currentList(),panel=get('ec-list-panel'),empty=get('ec-hierarchy-empty');
     get('ec-list-strip').hidden=!event;
     panel.hidden=!list;empty.hidden=!!list;
+    get('ec-cleanup-accounts').hidden=!list?.cleanupWins;
+    const assignment=get('ec-cleanup-assignment');
+    if(displayedList!==list&&assignment.open)assignment.close();
     empty.textContent=event?'Add a list to choose profiles for this event.':'Add an event to get started.';
     if(displayedList!==list){
       displayedList=list;
@@ -1542,6 +1838,7 @@
     return result;
   }
   function requestedProfiles(list){
+    if(list.cleanupWins)return list.cleanupWins.length;
     const count=Math.floor(Number(list.quantity)||0);
     return count>0&&count<=100000?count:0;
   }
@@ -1551,7 +1848,10 @@
     for(const [id] of list.lastAssignments||[]){
       if(eligible.has(id)){returning.push(eligible.get(id));eligible.delete(id);}
     }
-    return returning.concat(shuffle(masterAccounts,seededRandom(list.seed)).filter(account=>eligible.has(account.id)));
+    for(const {id} of shuffle(list.customAccounts||masterAccounts,seededRandom(list.seed))){
+      if(eligible.has(id)){returning.push(eligible.get(id));eligible.delete(id);}
+    }
+    return returning;
   }
   function fillDestinations(list,pool,retained,needed){
     if(!needed||!pool.length)return [];
@@ -1569,6 +1869,7 @@
     return cards[Math.floor(random()*cards.length)]||'';
   }
   function pendingRows(list){
+    if(list.cleanupWins)return [];
     const needed=requestedProfiles(list)-list.rows.length;
     if(needed<=0)return [];
     const pool=activeAddresses().filter(address=>isDestinationChosen(list,address));
@@ -1607,6 +1908,37 @@
       if(destinations.some(address=>isDestinationChosen(list,address)))rebuildList(event,list);
     }
   }
+  async function changePlaceholderAddresses({add=[],remove=[]}){
+    const current=placeholderAddresses(),selected=new Set(remove);
+    const removed=new Set(current.filter(address=>selected.has(address.id)).map(address=>address.id));
+    const locations=new Set(current.filter(address=>!removed.has(address.id)).map(destinationLocationKey));
+    const added=[];
+    for(const address of add){
+      const location=destinationLocationKey(address);
+      if(locations.has(location))continue;
+      locations.add(location);
+      added.push({...address,id:'placeholder-address-'+crypto.randomUUID(),placeholder:true,
+        personId:null,person:placeholderPerson.name,label:addressName(address),color:'home'});
+    }
+    if(!added.length&&!removed.size)return {added:0,removed:0};
+    for(let index=addresses.length-1;index>=0;index--){
+      if(removed.has(addresses[index].id))addresses.splice(index,1);
+    }
+    for(const address of added)addresses.push(address);
+    visitProfileLists((event,list)=>{
+      const previousSelection=list.chosen.has(placeholderPoolKey);
+      const removedRow=list.rows.some(row=>removed.has(row.addressId));
+      const removedPin=list.cleanupWins?.some(win=>removed.has(win.addressId));
+      if(removedPin)list.cleanupWins=list.cleanupWins.map(win=>removed.has(win.addressId)?{...win,addressId:null}:win);
+      if(previousSelection||removedRow||removedPin){rebuildList(event,list);rememberCustomConfig(list);}
+      if(removed.size&&list.lastAssignments){
+        list.lastAssignments=list.lastAssignments.filter(([,id])=>!removed.has(id));
+      }
+    });
+    renderConfig(false);drawDirectory();
+    await finishInventoryImport('placeholder');
+    return {added:added.length,removed:removed.size};
+  }
   function fitRememberedDestinations(list,owners,previous,plan,pinned=new Map()){
     const byId=new Map(plan.map(address=>[address.id,address]));
     const capacity=new Map();
@@ -1632,15 +1964,54 @@
     for(const [id,address] of list.lastAssignments||[])if(!recent.has(id))recent.set(id,address);
     list.lastAssignments=[...recent];
   }
+  const unassignedCleanupAddress={id:'cleanup:unassigned',color:'home',country:'US'};
+  function cleanupDestinationLabel(address){
+    return [address.person,addressName(address)].filter(Boolean).join(' · ');
+  }
+  function cleanupDestinationKey(address){
+    const {street,street2}=streetLines(address);
+    const clean=value=>normalized(value).replace(/[.,]/g,'').replace(/\s+/g,' ');
+    return street?JSON.stringify([street,street2,address.street3,address.city,address.state,
+      profilePostal(address.zip,address.country),address.country||'US'].map(clean)):address.id;
+  }
+  function rebuildCleanupList(list){
+    const wins=list.cleanupWins;
+    const destinations=activeAddresses();
+    const pool=destinations.filter(address=>isDestinationChosen(list,address));
+    const previous=new Map(list.rows.map(row=>[row.accountId,row.addressId]));
+    const previousCards=new Map(list.rows.map(row=>[row.accountId,row.card]));
+    const individual=list.cleanupLayout==='individual';
+    const recipients=individual?wins.map(win=>Object.hasOwn(win,'addressId')?win:{...win,addressId:previous.get(win.id)||null}):wins;
+    const {assignments,overflow}=window.allocateCleanupAddresses({wins:recipients,pool,allAddresses:destinations,
+      previous,limit:list.cleanupLimit,basis:list.basis,slot:cleanupDestinationKey});
+    list.cleanupOverflow=overflow;
+    const cards=masterCards.filter(card=>list.cards.has(card));
+    const groups=new Map(cardGroups.map(group=>[group.name,group.cards.filter(card=>cardIds.has(card))]));
+    const counts=new Map(),drawingCounts=new Map(),groupOrder=new Map();
+    list.rows=wins.map(win=>{
+      const address=assignments.get(win.id)||unassignedCleanupAddress;
+      const priorCard=previousCards.get(win.id);
+      const card=Object.hasOwn(win,'cardGroupId')?pickedCard(list,groups.get(win.cardGroupId)||[],win.id):
+        individual?(cardIds.has(priorCard)?priorCard:''):pickedCard(list,cards,win.id);
+      const row=buildRow(list,{id:win.id,email:win.email},address,card,nextAddressNumber(counts,address.id));
+      const ordinal=nextAddressNumber(drawingCounts,win.drawingId);
+      if(!Object.hasOwn(list.edits.get(win.id)||{},'nickname'))row.nickname=(list.cleanupNicknames?.get(win.drawingId)||win.title)+' #'+String(ordinal).padStart(2,'0');
+      if(!groupOrder.has(win.drawingId))groupOrder.set(win.drawingId,groupOrder.size);
+      row.cleanupGroupOrder=groupOrder.get(win.drawingId);
+      row.cleanupWinner=win;
+      row.cleanupAddress=address===unassignedCleanupAddress?'':cleanupDestinationLabel(address);
+      return row;
+    });
+  }
   function rebuildList(event,list){
+    if(list.cleanupWins){rebuildCleanupList(list);return;}
     rememberAssignments(list);
     const requested=requestedProfiles(list);
     const cards=masterCards.filter(card=>list.cards.has(card));
     if(!list.pool||!list.chosen.size||!cards.length||!requested){list.rows=[];return;}
-    const accountsById=new Map(masterAccounts.map(account=>[account.id,account]));
     const selected=directoryDestinations().filter(address=>isDestinationChosen(list,address));
     const pool=selected.filter(address=>address.active!==false);
-    const parents=new Map(directoryAddresses().map(parent=>[parent.id,parent]));
+    const parents=new Map(assignableAddressParents().map(parent=>[parent.id,parent]));
     const inactive=new Map();
     for(const address of selected){
       const parent=parents.get(address.parentAddressId);
@@ -1648,8 +2019,7 @@
       if(address.shippingEnabled)inactive.set(address.id,address);
     }
     const previous=new Map(list.lastAssignments||[]);
-    const usedElsewhere=event.sharing?new Set():otherListAccounts(event,list);
-    const retained=list.rows.filter(row=>(pool.length||inactive.has(row.addressId))&&!usedElsewhere.has(row.accountId)).map(row=>accountsById.get(row.accountId)).filter(account=>account&&accountMatchesPool(account,list,true)).slice(0,requested);
+    const retained=retainedAccounts(event,list,list.rows.filter(row=>pool.length||inactive.has(row.addressId))).slice(0,requested);
     const accounts=pool.length?retained.concat(freeAccounts(event,list).slice(0,requested-retained.length)):retained;
     const owners=accounts.map(account=>account.id),pinned=new Map();
     for(const id of owners){
@@ -1664,6 +2034,76 @@
     });
   }
   function refreshLive(){const list=currentList();if(!list)return;rebuildList(currentEvent(),list);renderRows();counts();}
+
+  function changeCleanupLayout(layout){
+    const list=currentList();if(!list?.cleanupWins||list.cleanupLayout===layout)return;
+    list.cleanupLayout=layout;
+    renderConfig();if(!list.customAccounts)saveCoordinatorChange({immediate:true});
+  }
+  get('ec-cleanup-bulk').addEventListener('click',()=>changeCleanupLayout('bulk'));
+  get('ec-cleanup-individual').addEventListener('click',()=>changeCleanupLayout('individual'));
+  get('ec-cleanup-limit').addEventListener('change',event=>{
+    const input=event.target,list=currentList(),limit=input.valueAsNumber;
+    if(!list?.cleanupWins)return;
+    if(!Number.isInteger(limit)||limit<1||limit>100){input.value=String(list.cleanupLimit);return;}
+    list.cleanupLimit=limit;
+    refreshLive();if(!list.customAccounts)saveCoordinatorChange({immediate:true});
+  });
+  get('ec-cleanup-prefix').addEventListener('change',event=>{
+    const list=currentList();if(!list?.customAccounts||!list.cleanupWins)return;
+    const prefix=event.target.value.trim();
+    if(prefix)list.cleanupNicknames.set(customDrawingId,prefix);else list.cleanupNicknames.delete(customDrawingId);
+    refreshLive();
+  });
+  const cleanupAssignmentDialog=get('ec-cleanup-assignment');
+  let cleanupAssignment=null;
+  function cleanupOptions(select,options,selected,automaticLabel){
+    const choices=new Map([['auto',undefined],['none',null]]);
+    select.replaceChildren(new Option(automaticLabel,'auto'),new Option('Unassigned','none'));
+    for(const {id,label} of options){
+      const key='option-'+choices.size;
+      choices.set(key,id);select.add(new Option(label,key));
+    }
+    if(selected!==undefined&&selected!==null&&![...choices.values()].includes(selected)){
+      choices.set('unavailable',selected);select.add(new Option('Previously selected · unavailable','unavailable'));
+    }
+    select.value=[...choices].find(([,value])=>value===selected)?.[0]||'auto';
+    return choices;
+  }
+  root.addEventListener('click',event=>{
+    const button=event.target.closest('[data-cleanup-assignment]');
+    if(!button)return;
+    const list=currentList();
+    if(!list?.customAccounts)return;
+    const win=list.cleanupWins?.find(item=>item.id===Number(button.dataset.cleanupAssignment));
+    if(!win)return;
+    const addresses=activeAddresses().map(address=>({id:address.id,label:cleanupDestinationLabel(address)}));
+    const groups=cardGroups.filter(group=>group.cards.some(card=>cardIds.has(card))).map(group=>({id:group.name,label:group.name}));
+    const addressChoices=cleanupOptions(get('ec-cleanup-address'),addresses,win.addressId,'Keep current address');
+    const cardChoices=cleanupOptions(get('ec-cleanup-card-group'),groups,win.cardGroupId,'Keep current card');
+    cleanupAssignment={list,win,addressChoices,cardChoices};
+    get('ec-cleanup-assignment-account').textContent=ecPrivateText(win.email);
+    cleanupAssignmentDialog.showModal();
+  });
+  get('ec-cleanup-assignment-form').addEventListener('submit',event=>{
+    event.preventDefault();
+    const list=currentList();
+    if(cleanupAssignment?.list===list){
+      const {win,addressChoices,cardChoices}=cleanupAssignment;
+      if(list.cleanupWins.includes(win)){
+        const address=addressChoices.get(get('ec-cleanup-address').value),card=cardChoices.get(get('ec-cleanup-card-group').value);
+        if(address===undefined)delete win.addressId;else win.addressId=address;
+        if(card===undefined)delete win.cardGroupId;else win.cardGroupId=card;
+        refreshLive();
+      }
+    }
+    cleanupAssignmentDialog.close();
+  });
+  get('ec-cleanup-cancel').addEventListener('click',()=>cleanupAssignmentDialog.close());
+  cleanupAssignmentDialog.addEventListener('close',()=>{
+    if(cleanupAssignmentDialog.open)return;
+    cleanupAssignment=null;get('ec-cleanup-assignment-account').textContent='';
+  });
 
   const deletedHierarchyItems=[];
   function clearHierarchyUndo(){
@@ -1713,8 +2153,13 @@
     let n=1;while(names.has((stem+' '+n).toLowerCase()))n++;
     const name=stem+' '+n;
     const item=kind==='event'?makeEvent('event-'+eventSerial++,name):makeList(nextListId(event),name,'sniped');
-    records.push(item);
-    if(kind==='event')activeEvent=item.id;else event.selectedListId=item.id;
+    if(kind==='event'){
+      if(coordinatorMode==='cleanup'){item.mode='cleanup';workspaceVersion=3;}
+      events.push(item);activeEvent=item.id;
+    }else{
+      if(event.mode==='cleanup'){item.cleanupWins=[];item.cleanupNicknames=new Map();item.cleanupLayout='bulk';item.cleanupLimit=3;}
+      event.lists.push(item);event.selectedListId=item.id;
+    }
     hierarchyChanged();renameHierarchyItem(kind,item.id);
   }
   function selectHierarchyItem(kind,id){
@@ -1723,24 +2168,26 @@
     get('ec-status').textContent='';renderView(false);storeView();
   }
   function showHierarchyUndo(){
-    const latest=deletedHierarchyItems.at(-1);get('ec-deletion-note').hidden=!latest;
+    const latest=deletedHierarchyItems.findLast(entry=>entry.mode===coordinatorMode);get('ec-deletion-note').hidden=!latest;
     get('ec-deletion-text').textContent=latest?'Deleted '+latest.item.name+'.':'';
   }
   function removeHierarchyItem(kind,id){
     const records=hierarchyRecords(kind),index=records.findIndex(record=>record.id===id);
     if(index<0)return;
-    const parent=currentEvent(),[item]=records.splice(index,1);
-    deletedHierarchyItems.push({kind,item,index,parentId:kind==='list'?parent.id:null});
-    const fallback=records[index]?.id||records[index-1]?.id||null;
+    const parent=currentEvent(),item=records[index],all=kind==='event'?events:records;
+    const position=all.indexOf(item);all.splice(position,1);
+    deletedHierarchyItems.push({kind,item,index:position,mode:coordinatorMode,parentId:kind==='list'?parent.id:null});
+    const remaining=hierarchyRecords(kind),fallback=remaining[index]?.id||remaining[index-1]?.id||null;
     if(kind==='event'&&activeEvent===id)activeEvent=fallback;
     if(kind==='list'&&parent.selectedListId===id)parent.selectedListId=fallback;
     hierarchyChanged();showHierarchyUndo();get('ec-undo-delete').focus();
   }
   get('ec-undo-delete').addEventListener('click',()=>{
-    const deleted=deletedHierarchyItems.at(-1);if(!deleted)return;
+    const deletedIndex=deletedHierarchyItems.findLastIndex(entry=>entry.mode===coordinatorMode);
+    const deleted=deletedHierarchyItems[deletedIndex];if(!deleted)return;
     const {kind,item,index,parentId}=deleted,parent=kind==='list'?events.find(event=>event.id===parentId):null;
     const records=kind==='event'?events:parent?.lists;if(!records)return;
-    deletedHierarchyItems.pop();records.splice(Math.min(index,records.length),0,item);
+    deletedHierarchyItems.splice(deletedIndex,1);records.splice(Math.min(index,records.length),0,item);
     if(parent){activeEvent=parent.id;parent.selectedListId=item.id;}else activeEvent=item.id;
     hierarchyChanged();showHierarchyUndo();focusHierarchyTab(kind,item.id);
   });
@@ -1768,6 +2215,12 @@
   }
   get('ec-address-options').addEventListener('change',e=>{
     const list=currentList(),{parent,destinationGroup,address:id}=e.target.dataset,checked=e.target.checked;
+    if(!list)return;
+    if(parent===placeholderPerson.id){
+      if(checked)list.chosen.add(placeholderPoolKey);else list.chosen.delete(placeholderPoolKey);
+      renderConfig();get('ec-status').textContent='';
+      return;
+    }
     const destinations=directoryDestinations();
     if(parent||destinationGroup){
       const matching=destinations.filter(a=>parent?(a.personId||'__unassigned__')===parent:a.parentAddressId===destinationGroup);
@@ -2310,7 +2763,7 @@
   const directoryViews=['people','accounts','cards'];
   function requestedView(){
     const name=location.hash.slice(1);
-    return directoryViews.includes(name)||name==='settings'&&!get('ec-show-settings').hidden?name:'coordinator';
+    return directoryViews.includes(name)||name==='cleanup'||name==='settings'&&!get('ec-show-settings').hidden?name:'coordinator';
   }
   function workView(view){
     const directory=directoryViews.includes(view),settings=view==='settings';
@@ -2318,7 +2771,14 @@
     get('ec-coordinator-view').hidden=directory||settings;get('ec-sources').hidden=!directory;
     get('ec-app-settings').hidden=!settings;
     get('ec-show-settings').setAttribute('aria-pressed',String(settings));
-    get('ec-show-coordinator').setAttribute('aria-pressed',String(!directory&&!settings));
+    get('ec-show-coordinator').setAttribute('aria-pressed',String(view==='coordinator'));
+    get('ec-show-cleanup').setAttribute('aria-pressed',String(view==='cleanup'));
+    if(!directory&&!settings){
+      if(currentEvent())modeEventIds.set(coordinatorMode,activeEvent);
+      coordinatorMode=view;
+      restoreModeEvent();root.toggleAttribute('data-cleanup-mode',view==='cleanup');
+      rememberTabView();showHierarchyUndo();
+    }
     root.dispatchEvent(new CustomEvent('ec:workspace-view',{detail:view}));
     for(const button of get('ec-source-tabs').querySelectorAll('[data-sources-tab]')){
       button.setAttribute('aria-pressed',String(button.dataset.sourcesTab===view));
@@ -2331,8 +2791,8 @@
     root.dispatchEvent(new CustomEvent('ec:show-source',{detail:view}));
   }
   get('ec-source-tabs').addEventListener('click',event=>{
-    const button=event.target.closest('button[data-sources-tab],#ec-show-coordinator,#ec-show-settings');if(!button)return;
-    const view=button.dataset.sourcesTab||(button.id==='ec-show-settings'?'settings':'coordinator');
+    const button=event.target.closest('button[data-sources-tab],#ec-show-coordinator,#ec-show-cleanup,#ec-show-settings');if(!button)return;
+    const view=button.dataset.sourcesTab||(button.id==='ec-show-settings'?'settings':button.id==='ec-show-cleanup'?'cleanup':'coordinator');
     if(document.querySelector('meta[name="parcel-workspace"]')){
       const url=new URL(location.href);url.hash=view==='coordinator'?'':view;
       history.replaceState(history.state,'',url);
@@ -2373,7 +2833,7 @@
         rows.push(['data-address',address.id,[...new Set(label.filter(Boolean))].join(' · '),grouped?'ec-grandchild':'ec-child',parent.id]);
       }
     }
-    const rows=[];
+    const rows=[['data-parent',placeholderPerson.id,placeholderPerson.name,'']];
     for(const person of directoryGroups()){
       const children=byPerson.get(person.id);
       if(children){rows.push(['data-parent',person.id,person.name,'']);for(const row of children)rows.push(row);}
@@ -2586,7 +3046,9 @@
     host.addEventListener('focusout',onBlur);
     return ()=>{observer.disconnect();outside.clear();host.removeEventListener('keydown',onTab);host.removeEventListener('focusout',onBlur);};
   }
-  let stopPeopleTree=null,stopSuiteWindow=null;
+  let stopPeopleTree=null,stopSuiteWindow=null,stopPlaceholderWindow=null;
+  const checkedPlaceholders=new Set();
+  let placeholderDelete=null,placeholderBusy=false;
   function drawPeopleTree(){
     stopPeopleTree?.();
     const groups=new Map(people.map(person=>[person.id,{person,addresses:[]}]));
@@ -2611,10 +3073,94 @@
   function clearPeopleWindows(){
     stopPeopleTree?.();stopPeopleTree=null;
     stopSuiteWindow?.();stopSuiteWindow=null;
+    stopPlaceholderWindow?.();stopPlaceholderWindow=null;
+    checkedPlaceholders.clear();placeholderDelete=null;
   }
+  function paintPlaceholderSelection(){
+    const all=get('ec-placeholder-select-all');if(!all)return;
+    const count=checkedPlaceholders.size,total=placeholderAddresses().length;
+    all.checked=!!total&&count===total;all.indeterminate=count>0&&count<total;all.disabled=placeholderBusy||!total;
+    for(const input of get('ec-placeholder-list').querySelectorAll('[data-placeholder-address]')){
+      input.checked=checkedPlaceholders.has(input.dataset.placeholderAddress);input.disabled=placeholderBusy;
+    }
+    get('ec-placeholder-summary').textContent=count.toLocaleString()+' selected';
+    get('ec-placeholder-import').disabled=placeholderBusy;
+    const remove=get('ec-placeholder-delete');remove.disabled=placeholderBusy||!count;remove.hidden=!!placeholderDelete;
+    get('ec-placeholder-confirmation').hidden=!placeholderDelete;
+    get('ec-placeholder-confirm-delete').disabled=placeholderBusy;
+    get('ec-placeholder-cancel-delete').disabled=placeholderBusy;
+    if(placeholderDelete)get('ec-placeholder-delete-note').textContent='Delete '+count.toLocaleString()+' '+(count===1?'address':'addresses')+'?';
+  }
+  function drawPlaceholderRoster(editor,sameRecord){
+    const records=placeholderAddresses(),ids=new Set(records.map(address=>address.id));
+    const oldTop=sameRecord?get('ec-placeholder-list')?.scrollTop||0:0;
+    for(const id of checkedPlaceholders)if(!ids.has(id)){checkedPlaceholders.delete(id);placeholderDelete=null;}
+    stopPlaceholderWindow?.();
+    editor.innerHTML='<section id="ec-placeholder-roster" class="ec-private-transient" aria-labelledby="ec-placeholder-heading">'+
+      '<div class="ec-source-header"><div><h2 id="ec-placeholder-heading">Placeholder</h2><p class="ec-source-note">'+records.length.toLocaleString()+' '+(records.length===1?'address':'addresses')+'</p></div>'+
+      '<div class="ec-source-actions"><button id="ec-placeholder-back" type="button"'+(people.length||directoryAddresses().length?' hidden':'')+'>Back to directory</button><button id="ec-placeholder-import" class="ec-primary" type="button" aria-haspopup="dialog">Import CSV</button></div></div>'+
+      '<div class="ec-placeholder-toolbar"><label><input type="checkbox" id="ec-placeholder-select-all">Select all addresses</label><span id="ec-placeholder-summary" role="status"></span><button id="ec-placeholder-delete" type="button">Delete selected</button>'+
+      '<span id="ec-placeholder-confirmation" hidden><span id="ec-placeholder-delete-note"></span> <button id="ec-placeholder-cancel-delete" type="button">Cancel</button> <button id="ec-placeholder-confirm-delete" type="button">Confirm deletion</button></span></div>'+
+      '<div id="ec-placeholder-list" role="region" aria-label="Placeholder addresses" tabindex="0"></div></section>';
+    const host=get('ec-placeholder-list');
+    stopPlaceholderWindow=mountPeopleChunks(host,records,{size:16,estimate:46,paint:(block,part)=>{
+      block.innerHTML=part.map(address=>{
+        const street=streetAndUnit(address),place=[address.city,[address.state,address.zip].filter(Boolean).join(' '),address.country].filter(Boolean).join(', ');
+        const label=address.label&&normalized(address.label)!==normalized(street)?address.label:'';
+        return '<label class="ec-placeholder-row"><input type="checkbox" data-placeholder-address="'+esc(address.id)+'" '+(checkedPlaceholders.has(address.id)?'checked ':'')+(placeholderBusy?'disabled':'')+'><span><strong>'+esc(street)+'</strong><small>'+esc([label,place].filter(Boolean).join(' · '))+'</small></span></label>';
+      }).join('');
+    }});
+    if(!records.length)host.textContent='No Placeholder addresses yet.';
+    host.scrollTop=oldTop;
+    paintPlaceholderSelection();
+  }
+  get('ec-placeholder-person').addEventListener('click',()=>{
+    if(sourceMode==='placeholder')return;
+    selectedAddress=null;selectedPerson=placeholderPerson.id;sourceMode='placeholder';
+    sourceText();drawDirectory(false);
+  });
+  get('ec-source-editor').addEventListener('change',event=>{
+    const input=event.target;if(sourceMode!=='placeholder'||placeholderBusy||!input.closest('#ec-placeholder-roster'))return;
+    if(input.id==='ec-placeholder-select-all'){
+      checkedPlaceholders.clear();
+      if(input.checked)for(const address of placeholderAddresses())checkedPlaceholders.add(address.id);
+    }else if(input.dataset.placeholderAddress){
+      if(input.checked)checkedPlaceholders.add(input.dataset.placeholderAddress);
+      else checkedPlaceholders.delete(input.dataset.placeholderAddress);
+    }else return;
+    placeholderDelete=null;paintPlaceholderSelection();
+  });
+  get('ec-source-editor').addEventListener('click',async event=>{
+    const button=event.target.closest('#ec-placeholder-roster button');
+    if(!button||sourceMode!=='placeholder'||placeholderBusy)return;
+    if(button.id==='ec-placeholder-import'){openMappedImport('placeholder');return;}
+    if(button.id==='ec-placeholder-back'){
+      sourceMode='new-person';selectedPerson=null;sourceText();drawDirectory(false);get('ec-new-person').focus();return;
+    }
+    if(button.id==='ec-placeholder-delete'&&checkedPlaceholders.size){
+      placeholderDelete=[...checkedPlaceholders];paintPlaceholderSelection();get('ec-placeholder-cancel-delete').focus();return;
+    }
+    if(button.id==='ec-placeholder-cancel-delete'){
+      placeholderDelete=null;paintPlaceholderSelection();get('ec-placeholder-delete').focus();return;
+    }
+    if(button.id!=='ec-placeholder-confirm-delete'||!placeholderDelete)return;
+    const remove=placeholderDelete;placeholderBusy=true;paintPlaceholderSelection();
+    try{
+      const {removed}=await changePlaceholderAddresses({remove});
+      for(const id of remove)checkedPlaceholders.delete(id);
+      sourceText(removed.toLocaleString()+' Placeholder '+(removed===1?'address':'addresses')+' deleted.');
+    }catch(error){sourceText(error.message||'Could not delete these addresses.');}
+    finally{
+      placeholderBusy=false;placeholderDelete=null;paintPlaceholderSelection();
+      if(sourceMode==='placeholder')get('ec-placeholder-import')?.focus();
+    }
+  });
   let renderedSourceMode=null,renderedSourceId=null;
   function drawDirectory(rebuildTree=true){
     if(get('ec-sources').hidden||get('ec-settings-people').hidden)return;
+    const showPlaceholder=sourceMode==='placeholder';
+    get('ec-placeholder-person').setAttribute('aria-current',String(showPlaceholder));
+    get('ec-ordinary-people-actions').hidden=showPlaceholder;
     const tree=get('ec-source-list');
     if(rebuildTree||!tree.firstElementChild)drawPeopleTree();
     else{
@@ -2629,7 +3175,11 @@
     const recordId=sourceMode==='address'||sourceMode==='new-destination'?selectedAddress:selectedPerson;
     const sameRecord=sourceMode===renderedSourceMode&&recordId===renderedSourceId;
     const top=sameRecord?editor.scrollTop:0,suiteTop=sameRecord?editor.querySelector('.ec-destination-chunks')?.scrollTop:0;
+    if(renderedSourceMode==='placeholder'&&!showPlaceholder){
+      stopPlaceholderWindow?.();stopPlaceholderWindow=null;checkedPlaceholders.clear();placeholderDelete=null;
+    }
     renderedSourceMode=sourceMode;renderedSourceId=recordId;
+    if(showPlaceholder){drawPlaceholderRoster(editor,sameRecord);editor.scrollTop=top;return;}
     function finishRender(){
       root.dispatchEvent(new Event('ec:directory-rendered'));
       const suites=editor.querySelector('.ec-destination-chunks');
@@ -2775,6 +3325,37 @@
   function sameImportedSplit(left,right){
     return recipientNameKey(left.firstName)===recipientNameKey(right.firstName)&&recipientNameKey(left.lastName)===recipientNameKey(right.lastName);
   }
+  function readImportedRecipient(read){
+    const full=read('recipient'),firstName=read('firstName'),lastName=read('lastName'),hasParts=!!(firstName||lastName);
+    const fullParts=parseRecipientName(full);
+    if(full&&(!fullParts.valid||(fullParts.explicit&&(!fullParts.firstName||!fullParts.lastName)))){
+      throw Error('Use one | between the first and last names, or map them as separate columns.');
+    }
+    if(firstName.includes('|')||lastName.includes('|'))throw Error('Remove the | separator from the separately mapped name columns.');
+    const parts=formatRecipientParts(firstName,lastName);
+    if(full&&hasParts&&(recipientNameKey(full)!==recipientNameKey(parts)
+        ||(fullParts.explicit&&!sameImportedSplit(fullParts,{firstName,lastName})))){
+      throw Error('The full name and split recipient name disagree. Choose one mapping.');
+    }
+    const recipient=fullParts.explicit?[fullParts.firstName,fullParts.lastName].join(' | '):hasParts?parts:full;
+    return {recipient,parsed:parseRecipientName(recipient),explicit:fullParts.explicit||hasParts};
+  }
+  function readImportedLocation(read,defaultCountry=''){
+    const location=Object.fromEntries(importLocationFields.map(key=>[key,read(key)]));
+    location.country||=defaultCountry;
+    const missing=['street','city','country'].filter(key=>!location[key]);
+    if(missing.length)throw Error('Missing '+missing.join(', ')+'.');
+    let extra=read('zip4');
+    if(isUSAddress(location.country)){
+      if(!location.zip&&splitAddressPostal(location.country,extra).extension){location.zip=extra;extra='';}
+      const {base,extension}=splitAddressPostal(location.country,location.zip);
+      if((base||extra)&&!/^\d{5}$/.test(base))throw Error('Enter a five-digit ZIP code, optionally followed by four digits.');
+      if(extra&&!/^\d{4}$/.test(extra))throw Error('The ZIP extension must be four digits.');
+      if(extra&&extension&&extra!==extension)throw Error('The postal code and ZIP extension disagree.');
+      location.zip=joinAddressPostal(base,extra||extension);
+    }else if(extra)throw Error('Use the Postal code column for international addresses and leave the US ZIP extension empty.');
+    return location;
+  }
   function inspectAddressImport(rows){
     const issues=[],destinations=new Map(),formatted=new Map(),labels=new Map(),owners=new Map(),planned=new Set();
     const ownerKey=(person,label)=>JSON.stringify([normalized(person),normalized(label)]);
@@ -2811,33 +3392,11 @@
     }
     for(const row of rows){
       const read=key=>(row[key]||'').trim(),issue=message=>issues.push('Row '+row.__row+' · '+message);
-      const full=read('recipient'),firstName=read('firstName'),lastName=read('lastName'),hasParts=!!(firstName||lastName);
-      const fullParts=parseRecipientName(full);
-      if(full&&(!fullParts.valid||(fullParts.explicit&&(!fullParts.firstName||!fullParts.lastName)))){
-        issue('Use one | between the first and last names, or map them as separate columns.');continue;
-      }
-      if(firstName.includes('|')||lastName.includes('|')){issue('Remove the | separator from the separately mapped name columns.');continue;}
-      const parts=formatRecipientParts(firstName,lastName);
-      if(full&&hasParts&&(recipientNameKey(full)!==recipientNameKey(parts)
-          ||(fullParts.explicit&&!sameImportedSplit(fullParts,{firstName,lastName})))){
-        issue('The full name and split recipient name disagree. Choose one mapping.');continue;
-      }
-      const recipient=fullParts.explicit?[fullParts.firstName,fullParts.lastName].join(' | '):hasParts?parts:full;
-      const parsed=parseRecipientName(recipient),explicit=fullParts.explicit||hasParts;
-      const person=read('nickname')||parsed.fullName,explicitLabel=read('label');
-      const location=Object.fromEntries(importLocationFields.map(key=>[key,read(key)]));
+      let name,location;
+      try{name=readImportedRecipient(read);}catch(error){issue(error.message);continue;}
+      const {recipient,parsed,explicit}=name,person=read('nickname')||parsed.fullName,explicitLabel=read('label');
       if(!person){issue('Provide a person nickname or recipient name.');continue;}
-      const missing=['street','city','country'].filter(key=>!location[key]);
-      if(missing.length){issue('Missing '+missing.join(', ')+'.');continue;}
-      let extra=read('zip4');
-      if(isUSAddress(location.country)){
-        if(!location.zip&&splitAddressPostal(location.country,extra).extension){location.zip=extra;extra='';}
-        const {base,extension}=splitAddressPostal(location.country,location.zip);
-        if((base||extra)&&!/^\d{5}$/.test(base)){issue('Enter a five-digit ZIP code, optionally followed by four digits.');continue;}
-        if(extra&&!/^\d{4}$/.test(extra)){issue('The ZIP extension must be four digits.');continue;}
-        if(extra&&extension&&extra!==extension){issue('The postal code and ZIP extension disagree.');continue;}
-        location.zip=joinAddressPostal(base,extra||extension);
-      }else if(extra){issue('Use the Postal code column for international addresses and leave the US ZIP extension empty.');continue;}
+      try{location=readImportedLocation(read);}catch(error){issue(error.message);continue;}
       if((owners.get(normalized(person))||[]).length>1){issue('More than one person has this nickname. Select the person in the directory.');continue;}
       const details={};
       for(const key of ['email','phone'])if(read(key))details[key]=read(key);
@@ -2922,6 +3481,33 @@
     afterMasterChange('Address import · '+summary+'.');
   };
   mappedImportAdapters.addresses={fields:addressImportFields,title:()=> 'Import people & addresses',inspect:inspectAddressImport};
+  const placeholderImportFields=addressImportFields.filter(field=>!['nickname','active'].includes(field.key));
+  const placeholderIgnoredHeaders=addressImportFields.filter(field=>['nickname','active'].includes(field.key)).flatMap(field=>[field.key,field.label,...field.aliases]);
+  function inspectPlaceholderImport(rows){
+    const existing=new Set(placeholderAddresses().map(destinationLocationKey)),seen=new Map(),add=[],issues=[];
+    for(const row of rows){
+      const read=key=>(row[key]||'').trim();
+      try{
+        const {recipient}=readImportedRecipient(read),location=shippingLocation(readImportedLocation(read,'US'));
+        const key=destinationLocationKey(location);
+        if(existing.has(key))throw Error('This destination is already in the Placeholder roster.');
+        if(seen.has(key))throw Error('This destination repeats row '+seen.get(key)+'.');
+        seen.set(key,row.__row);
+        const record={...location};
+        for(const key of ['label','phone','email'])if(read(key))record[key]=read(key);
+        if(recipient)record.recipients=[recipient];
+        add.push(record);
+      }catch(error){issues.push('Row '+row.__row+' · '+error.message);}
+    }
+    return {issues,summary:add.length.toLocaleString()+' '+(add.length===1?'address':'addresses')+' ready to add',actions:issues.length?0:add.length,
+      async apply(){
+        if(issues.length||!add.length)return;
+        const {added}=await changePlaceholderAddresses({add});
+        sourceText(added.toLocaleString()+' Placeholder '+(added===1?'address':'addresses')+' imported.');
+      }};
+  }
+  mappedImportAdapters.placeholder={fields:placeholderImportFields,ignoredHeaders:placeholderIgnoredHeaders,
+    title:()=> 'Import Placeholder addresses',inspect:inspectPlaceholderImport};
   get('ec-import-toggle').addEventListener('click',()=>openMappedImport('addresses'));
   drawAddressPicker();
   function restore(snapshot){
@@ -3064,7 +3650,7 @@
   const selectedRetailer=()=>inv('retailer').value;
   const retailerShowsUsername=retailer=>!['walmart','target'].includes(normalized(retailer));
   let accountUsernamesVisible=true;
-  const selectedAccounts=()=>masterAccounts.filter(account=>account.retailer===selectedRetailer());
+  const selectedAccounts=()=>masterAccounts.filter(account=>normalized(account.retailer)===normalized(selectedRetailer()));
   const groupTitle=id=>accountGroups.find(group=>group.id===id)?.name||'';
   const retailerTitle=retailer=>retailer||'Unassigned';
   const retailerNames=()=>[...new Set([...supportedRetailers,...masterAccounts.filter(managedRetailAccount).map(a=>a.retailer),...accountGroups.map(g=>g.retailer)].filter(Boolean))].sort(nameCollator.compare);
@@ -3097,7 +3683,8 @@
     const account=masterAccounts.find(item=>item.id===Number(id));
     editedAccount=account?.id||0;++credentialView;inv('account-form').hidden=false;
     inv('account-heading').textContent=account?'Edit '+retailerTitle(account.retailer)+' account':'New '+selectedRetailer()+' account';
-    inv('email').value=account?.email||'';inv('username').value=account?.username||'';
+    const {email,username,conflictingEmail}=retailLoginFields(account?.email,account?.username);
+    inv('email').value=email;inv('username').value=conflictingEmail?account.username:username;
     inv('username').closest('label').hidden=!retailerShowsUsername(account?.retailer??selectedRetailer());
     inv('password').type=ecPrivacyEnabled()?'password':'text';
     inv('password').value='';delete inv('password').dataset.edited;
@@ -3458,17 +4045,14 @@
     changeAccountMembership(accountGroups.find(group=>group.id===inv('bulk-group').value),checkedAccounts,add);
   });
   inv('assign-retailer').addEventListener('click',()=>{
-    const retailer=inv('bulk-retailer').value,selected=chosenAccounts(),seen=new Set();
+    const retailer=inv('bulk-retailer').value,selected=chosenAccounts();
     if(!retailer||!selected.length)return;
-    for(const a of masterAccounts.filter(a=>managedRetailAccount(a)&&a.retailer===retailer)){
-      for(const key of [a.email,a.username].filter(Boolean).map(normalized))seen.add(key);
+    const target=normalized(retailer),assigned=masterAccounts.filter(account=>normalized(account.retailer)===target);
+    const moving=selected.filter(account=>normalized(account.retailer)!==target);
+    if(uniqueRetailAccounts(moving.map(account=>({...account,retailer})),assigned).length!==moving.length){
+      inv('account-msg').textContent='Assignment would duplicate a login at '+retailer+'. No accounts changed.';return;
     }
-    for(const account of selected.filter(a=>a.retailer!==retailer)){
-      const keys=new Set([account.email,account.username].filter(Boolean).map(normalized));
-      if([...keys].some(k=>seen.has(k))){inv('account-msg').textContent='Assignment would duplicate a login at '+retailer+'. No accounts changed.';return;}
-      for(const key of keys)seen.add(key);
-    }
-    for(const account of selected)if(account.retailer!==retailer){account.retailer=retailer;account.groupIds=[];}
+    for(const account of moving){account.retailer=retailer;account.groupIds=[];}
     chooseAccountScope(retailer);inventoryAccountsChanged();inv('account-msg').textContent='Assigned '+selected.length+' accounts to '+retailer+'.';
   });
   function removeRetailAccounts(records){
@@ -3490,16 +4074,22 @@
     checkedAccounts.clear();closeAccountEditor();drawAccounts();inventoryAccountsChanged();inv('account-msg').textContent='Deleted '+removed.length+' accounts.';
   });
   inv('account-form').addEventListener('submit',event=>{
-    event.preventDefault();const email=inv('email').value.trim(),username=inv('username').value.trim(),password=inv('password').value;
+    event.preventDefault();const password=inv('password').value;
+    const {email,username,conflictingEmail}=retailLoginFields(inv('email').value,inv('username').value);
+    if(conflictingEmail){inv('account-msg').textContent='Enter one account email. Use Username only for a separate handle.';return;}
     let account=masterAccounts.find(item=>item.id===editedAccount);const retailer=account?account.retailer:selectedRetailer();
     if(!email&&!username){inv('account-msg').textContent=retailerShowsUsername(retailer)?'Enter an email or username.':'Enter an email.';return;}
-    const logins=new Set([email,username].filter(Boolean).map(normalized));
-    const matching=masterAccounts.filter(a=>a.id!==editedAccount&&a.retailer===retailer&&[a.email,a.username].some(value=>value&&logins.has(normalized(value))));
-    if(matching.some(managedRetailAccount)){
+    const creating=!account,retailerAccounts=masterAccounts.filter(item=>normalized(item.retailer)===normalized(retailer));
+    if(creating&&email){
+      const mirrors=retailerAccounts.filter(item=>!managedRetailAccount(item)&&
+        normalized(retailLoginFields(item.email,item.username).email)===normalized(email));
+      if(mirrors.length===1)account=mirrors[0];
+    }
+    const claimed=new Set(creating?retailLoginKeys({email,username}):addedRetailLoginKeys(account,{email,username}));
+    if(retailerAccounts.some(item=>item!==account&&retailLoginKeys(item).some(key=>claimed.has(key)))){
       inv('account-msg').textContent='This retailer already has that login.';return;
     }
-    if(!account){
-      account=matching.find(a=>email&&normalized(a.email)===normalized(email));
+    if(creating){
       if(!account){account={id:nextAccountId(),retailer,password:''};masterAccounts.push(account);}
       addAccountToGroup(account,accountScope.group);
     }
@@ -3551,24 +4141,31 @@
     if(!context.mapping.some(key=>key==='email'||key==='username'))issues.push('Map an email or username column.');
     if(!issues.length){
       for(const account of selectedAccounts()){
-        for(const login of new Set([account.email,account.username].filter(Boolean).map(normalized))){
+        for(const login of retailLoginKeys(account)){
           if(!accountsByLogin.has(login))accountsByLogin.set(login,new Set());
           accountsByLogin.get(login).add(account);
         }
       }
       for(const row of rows){
-        const email=(row.email||'').trim(),username=(row.username||'').trim(),password=row.password||'';
+        const {email,username,conflictingEmail}=retailLoginFields(row.email,row.username),password=row.password||'';
         const problem=message=>issues.push('Row '+row.__row+' · '+message);
+        if(conflictingEmail){problem('Email and Username contain two different email addresses. Choose the account email.');continue;}
         if(!email&&!username){problem('Enter an email or username.');continue;}
-        if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){problem('Check the mapped email address.');continue;}
+        if(email&&!isRetailEmail(email)){problem('Check the mapped email address.');continue;}
         if(password.length>4096){problem('Password exceeds 4,096 characters.');continue;}
-        const logins=[...new Set([email,username].filter(Boolean).map(normalized))];
+        const logins=retailLoginKeys({email,username});
         const matches=[...new Set(logins.flatMap(login=>[...(accountsByLogin.get(login)||[])]))];
         const existing=matches.filter(managedRetailAccount);
-        const candidates=existing.length?existing:matches.filter(item=>email&&normalized(item.email)===normalized(email));
+        const candidates=existing.length?existing:matches.filter(item=>email&&
+          normalized(retailLoginFields(item.email,item.username).email)===normalized(email));
         const [account]=candidates;
-        if(candidates.length>1||account?.email&&email&&normalized(account.email)!==normalized(email)){
+        const savedEmail=account&&retailLoginFields(account.email,account.username).email;
+        if(candidates.length>1||savedEmail&&email&&normalized(savedEmail)!==normalized(email)){
           problem('The mapped logins identify different accounts. Review the email and username.');continue;
+        }
+        const claimed=account&&managedRetailAccount(account)?addedRetailLoginKeys(account,{email,username}):logins;
+        if(claimed.some(key=>[...(accountsByLogin.get(key)||[])].some(item=>item!==account))){
+          problem('This retailer already has that login.');continue;
         }
         const keys=logins.map(login=>'login:'+login);
         if(account)keys.push('id:'+account.id);
@@ -3587,7 +4184,7 @@
     }
     return {
       summary:added+' new · '+updated+' updated · '+skipped+' skipped',issues,actions:plans.length,
-      notes:['Matching logins update this retailer’s account. Empty fields keep saved values.'],
+      notes:['Email logins go to Account email. A separate username is kept only when supplied. Empty fields keep saved values.'],
       async apply(){
         if(issues.length||!plans.length)return;
         if(retailer!==selectedRetailer())throw Error('The selected retailer changed. Reopen the import.');
@@ -3598,6 +4195,7 @@
           if(account.parcelKey)account.retailManaged=true;
           addAccountToGroup(account,accountScope.group);
           for(const key of ['email','username','password'])if(plan[key])account[key]=plan[key];
+          if(isRetailEmail(account.username)&&normalized(account.username)===normalized(account.email))account.username='';
           first??=account.id;
         }
         invalidateDirectorySecrets();resetTransfer();inv('search').value='';drawAccounts(first);
@@ -3612,7 +4210,6 @@
   };
   const cardImportFields=[
     {key:'label',label:'Card label',aliases:['label','nickname','card nickname','card alias','alias']},
-    {key:'groups',label:'Card groups',aliases:['group','groups','card group','group membership']},
     {key:'lastFour',label:'Last four digits',aliases:['last four','last4','last 4','ending']},
     {key:'number',label:'Card number',aliases:['number','cc number','ccnumber','pan','credit card number','payment card number'],sensitive:true},
     {key:'cvv',label:'Security code (CVV / CVC)',aliases:['CVV2','CVC','CVC2','CCV','CID','CSC','security code','card security code','payment security code','card verification code','card verification value','card CVV','card CVC','cc CVV','cc CVC'],sensitive:true},
@@ -3632,14 +4229,23 @@
     {key:'country',label:'Billing country',aliases:['billing country code']}
   ];
   const billingKeys=['firstName','lastName','street','street2','city','state','zip','country'];
+  const genericCardNetworks=new Map([
+    ...networkRules.map(([network])=>[network.toLowerCase(),network]),
+    ['amex','American Express'],['master card','Mastercard']
+  ]);
+  function importedSecurityCode(value){
+    const text=value.trim().replace(/[０-９]/g,digit=>String.fromCharCode(digit.charCodeAt(0)-0xfee0));
+    if(!text)return '';
+    // Spreadsheet text markers may wrap the literal digits. Never evaluate formulas or add missing digits.
+    const code=text.match(/^="([0-9]+)"$/)?.[1]??text.replace(/^'/,'');
+    if(!/^[0-9]{3,4}$/.test(code))throw Error('Use a 3- or 4-digit security code (CVV / CVC). Keep any leading zeros by copying the code as text.');
+    return code;
+  }
   function readImportedCard(row){
     const clean=key=>(row[key]||'').trim();
     const details={};
-    const code=row.cvv||'';
-    if(code){
-      if(code.length<3||code.length>4||/[^0-9]/.test(code))throw Error('Use a 3- or 4-digit security code (CVV / CVC).');
-      details.cvv=code;
-    }
+    const code=importedSecurityCode(row.cvv||'');
+    if(code)details.cvv=code;
     for(const key of ['number','month','year','holder','brand','paymentType',...billingKeys]){
       const value=clean(key);
       if(value)details[key]=value;
@@ -3661,46 +4267,111 @@
     if(details.year){if(!/^(?:\d{2}|\d{4})$/.test(details.year))throw Error('Use a two- or four-digit expiry year.');if(details.year.length===2)details.year='20'+details.year;}
     const lastFour=clean('lastFour')||details.number?.slice(-4)||'';
     if(lastFour&&(!/^\d{4}$/.test(lastFour)||details.number&&!details.number.endsWith(lastFour)))throw Error('Check the last four digits against the card number.');
-    const label=clean('label')||(lastFour?'Card ending '+lastFour:'');
+    const suppliedLabel=clean('label'),generic=genericCardNetworks.get(normalized(suppliedLabel).replace(/\s+/g,' '));
+    const network=generic&&lastFour?(detectedNetwork(details.number)||generic):'';
+    const label=network?network+' ending '+lastFour:suppliedLabel||(lastFour?'Card ending '+lastFour:'');
     if(!label||label.length>80)throw Error('Supply a card label up to 80 characters, a card number, or the last four digits.');
-    const groups=clean('groups').split(/[;|]/).map(value=>value.trim()).filter(Boolean);
-    if(groups.some(value=>value.length>80))throw Error('Group names can contain up to 80 characters.');
-    return {label,lastFour,groups,details};
+    return {label,lastFour,details};
+  }
+  function setupCardImportDestination(){
+    const choices=importEl('card-group');
+    const groups=[...cardGroups].sort((a,b)=>nameCollator.compare(a.name,b.name));
+    choices.replaceChildren(new Option('No group',''),...groups.map(group=>new Option(group.name,'group:'+group.name)),new Option('New group…','new'));
+    choices.value=groups.some(group=>group.name===cardScope)?'group:'+cardScope:'';
+    importEl('card-group-name').value='';
+    importEl('card-group-name-label').hidden=true;
+  }
+  function cardImportDestination(){
+    const choice=importEl('card-group').value;
+    if(!choice)return null;
+    if(choice==='new'){
+      const name=importEl('card-group-name').value.trim();
+      if(!name||name.length>80)throw Error('Enter a new group name up to 80 characters.');
+      if(cardGroups.some(group=>normalized(group.name)===normalized(name)))throw Error('That group name is already in use. Select the existing group.');
+      return {name,group:null};
+    }
+    const group=cardGroups.find(group=>'group:'+group.name===choice);
+    if(!group)throw Error('The destination group changed. Reopen the import and choose a group.');
+    return {name:group.name,group};
+  }
+  importEl('card-group').addEventListener('change',()=>{
+    const create=importEl('card-group').value==='new';
+    importEl('card-group-name-label').hidden=!create;
+    if(create)importEl('card-group-name').focus();
+    refreshImportPreview();
+  });
+  importEl('card-group-name').addEventListener('input',refreshImportPreview);
+  importEl('card-label-prefix').addEventListener('input',refreshImportPreview);
+  function nextCardLabelNumber(prefix){
+    const start=normalized(prefix)+' ';
+    let highest=0n;
+    for(const label of masterCards){
+      const key=normalized(label);
+      if(!key.startsWith(start))continue;
+      const suffix=key.slice(start.length);
+      if(!/^\d+$/.test(suffix))continue;
+      const number=BigInt(suffix);
+      if(number>highest)highest=number;
+    }
+    return highest+1n;
   }
   function inspectCardImport(rows,context){
     const issues=[],plans=[],seen=new Map(),existing=new Map(masterCards.map(label=>[normalized(label),label]));
-    let skipped=0,updated=0;
+    const destination=cardImportDestination();
+    const prefix=context.mapping.includes('label')?'':importEl('card-label-prefix').value.trim();
+    let nextNumber=prefix?nextCardLabelNumber(prefix):0n;
+    let skipped=0,updated=0,generatedNames=false;
     if(!context.mapping.some(key=>['label','number','lastFour'].includes(key)))issues.push('Map a card label, card number, or last four digits.');
     else for(const row of rows){
       try{
         const card=readImportedCard(row);
-        if(!row.label?.trim()&&card.lastFour){
+        const suppliedLabel=row.label?.trim();
+        if(suppliedLabel&&suppliedLabel!==card.label){
+          const prior=existing.get(normalized(suppliedLabel));
+          if(prior&&cardLastFour.get(prior)===card.lastFour){
+            if(existing.has(normalized(card.label)))throw Error('Two saved labels use this ending. Map the exact card label.');
+            card.label=prior;
+          }else generatedNames=true;
+        }
+        if(!prefix&&!suppliedLabel&&card.lastFour){
           const legacy=existing.get(normalized('Card •••• '+card.lastFour));
           if(legacy){
             if(existing.has(normalized(card.label)))throw Error('Two saved labels use this ending. Map the exact card label.');
             card.label=legacy;
           }
         }
-        const key=normalized(card.label),signature=JSON.stringify(card);
+        const key=prefix?(card.details.number||card.lastFour):normalized(card.label),signature=JSON.stringify(card);
         if(seen.has(key)){
           const prior=seen.get(key);
-          if(prior.signature!==signature)throw Error('This card label conflicts with row '+prior.line+'. Give different cards distinct labels.');
+          if(prior.signature!==signature)throw Error(prefix
+            ?'This card conflicts with row '+prior.line+'. Review its mapped details.'
+            :'This card label conflicts with row '+prior.line+'. Give different cards distinct labels.');
           skipped++;continue;
         }
         seen.set(key,{signature,line:row.__row});
-        if(existing.has(key)){
+        if(prefix){
+          card.label=prefix+' '+nextNumber;
+          if(card.label.length>80)throw Error('Shorten the card label prefix to leave room for the number.');
+          nextNumber++;
+        }else if(existing.has(key)){
           const label=existing.get(key),savedLastFour=cardLastFour.get(label);
           if(savedLastFour&&card.lastFour&&savedLastFour!==card.lastFour)throw Error('The card ending does not match the saved label.');
-          if(!card.details.cvv){skipped++;continue;}
-          if(!row.label?.trim()&&!card.details.number)throw Error('Map the saved card label or full card number to update its security code.');
+          const addToGroup=destination&&!destination.group?.cards.includes(label);
+          if(!card.details.cvv&&!addToGroup){skipped++;continue;}
+          if(normalized(suppliedLabel)!==key&&!card.details.number)throw Error('Map the saved card label or full card number to update this card.');
           card.label=label;card.existingId=cardIds.get(label);card.line=row.__row;updated++;
         }
         plans.push(card);
       }catch(error){issues.push('Row '+row.__row+' · '+error.message);}
     }
+    let summary=(plans.length-updated)+' new · '+updated+' updated · '+skipped+' skipped';
+    if(prefix&&plans.length){
+      summary+=' · '+plans[0].label+(plans.length>1?' through '+plans.at(-1).label:'');
+    }
     return {
-      summary:(plans.length-updated)+' new · '+updated+' updated · '+skipped+' skipped',issues,actions:plans.length,
-      notes:['A matching label updates its security code when supplied. Other saved details and groups are kept. Separate new card groups with |.'],
+      summary,issues,actions:plans.length,
+      notes:prefix?[]:['Matching cards keep their existing details and groups. A supplied security code updates the matching card.',
+        ...(generatedNames?['A label that is only a card network uses the network and the card’s last four digits.']:[])],
       async apply(){
         if(issues.length||!plans.length)return;
         const withNumber=plans.filter(card=>card.existingId&&card.details.number);
@@ -3712,26 +4383,41 @@
           }
         }
         const recipes=captureCardRecipes();
-        const groupsByName=new Map(cardGroups.map(group=>[normalized(group.name),group]));
-        for(const {label,lastFour,groups,details,existingId} of plans){
-          if(existingId){stageImportedCard(existingId,{cvv:details.cvv});continue;}
-          const id='card-'+nextCardId++;masterCards.push(label);cardIds.set(label,id);cardLastFour.set(label,lastFour);
-          const network=displayNetwork(details.brand,details.number);
-          if(network)cardNetworks.set(id,network);
-          if(Object.keys(details).length)stageImportedCard(id,details);
-          if(billingKeys.some(key=>details[key]))cardBilling.set(id,Object.fromEntries(billingKeys.map(key=>[key,details[key]||''])));
-          for(const name of [...groups,...(cardScope?[cardScope]:[])]){
-            const key=normalized(name);
-            if(!groupsByName.has(key)){const group={name,cards:[]};cardGroups.push(group);groupsByName.set(key,group);}
-            const members=groupsByName.get(key).cards;if(!members.includes(label))members.push(label);
-          }
+        let group=null;
+        if(destination){
+          group=cardGroups.find(item=>normalized(item.name)===normalized(destination.name));
+          if(Boolean(destination.group)!==Boolean(group))throw Error('The destination group changed. Reopen the import and choose a group.');
+          if(!group){group={name:destination.name,cards:[]};cardGroups.push(group);}
         }
-        refreshCardRecipes(recipes);drawCardGroups();drawCards(plans[0].label);refreshSourceRows();renderConfig(false);await finishInventoryImport('cards');
+        const members=new Set(group?.cards);
+        for(const {label,lastFour,details,existingId} of plans){
+          if(existingId){
+            if(details.cvv)stageImportedCard(existingId,{cvv:details.cvv});
+          }else{
+            const id='card-'+nextCardId++;masterCards.push(label);cardIds.set(label,id);cardLastFour.set(label,lastFour);
+            const network=displayNetwork(details.brand,details.number);
+            if(network)cardNetworks.set(id,network);
+            if(Object.keys(details).length)stageImportedCard(id,details);
+            if(billingKeys.some(key=>details[key]))cardBilling.set(id,Object.fromEntries(billingKeys.map(key=>[key,details[key]||''])));
+          }
+          members.add(label);
+        }
+        if(group)group.cards=[...members];
+        cardScope=group?.name??null;
+        refreshCardRecipes(recipes);drawCardGroups();drawCards(plans[0].label);refreshSourceRows();renderConfig(false);
+        try{await finishInventoryImport('cards');}
+        catch(error){
+          // The numbered cards already exist in this tab. Retry saving them without staging another batch.
+          if(!prefix)throw error;
+          inv('card-msg').textContent='Cards are in this tab. Use Refresh workspace to retry the save.';
+          return;
+        }
         inv('card-msg').textContent=plans.length+(plans.length===1?' card':' cards')+' imported.';
       }
     };
   }
-  mappedImportAdapters.cards={fields:cardImportFields,title:()=>cardScope?'Import cards into '+cardScope:'Import cards',inspect:inspectCardImport};
+  mappedImportAdapters.cards={fields:cardImportFields,ignoredHeaders:['group','groups','card group','card groups','group membership'],
+    title:()=>'Import cards',prepare:setupCardImportDestination,inspect:inspectCardImport};
   let cardScope=null,cardSort='label',cardOrder=1,cardEditorOpen=false;
   const checkedCards=new Set();
   let directoryCards=[];
@@ -4054,10 +4740,40 @@
     for(const field of ['city','state','country','billingCity','billingState','billingCountry'])record[field]=targetAddressText(record[field]);
     for(const field of ['zip','billingZip'])record[field]=String(record[field]??'').replace(/[.,]/g,'');
   }
+  function compactNicknameAddressLabel(label){
+    const [base,...details]=String(label||'').split(' · '),key=normalized(base);
+    const short=key==='home'?'H':key==='work'?'W':'';
+    return short?[short,...details].join(' · '):label;
+  }
+  function checkoutNickname(list,row){
+    if(!row.compactAddressNickname||list.cleanupWins)return row.nickname;
+    const edits=list.edits.get(row.draftKey??row.accountId),sourceEdits=row.draftKey?list.edits.get(row.sourceAccountId):null;
+    return Object.hasOwn(edits||{},'nickname')||Object.hasOwn(sourceEdits||{},'nickname')?row.nickname:row.compactAddressNickname;
+  }
   function exportedNickname(nickname,format){
     const name=checkoutText(nickname).trim(),prefix={sniped:'Sniped',shikari:'Shikari'}[format];
     if(!name||!prefix||name.toLowerCase().startsWith(prefix.toLowerCase()+' '))return name;
     return prefix+' '+name;
+  }
+  function makeExportNamesUnique(records){
+    const key=name=>normalized(name).replace(/\s+/g,' ');
+    const reserved=new Set(records.map(record=>key(record.nickname)).filter(Boolean)),nextSuffix=new Map();
+    let renamed=0;
+    for(const record of records){
+      const name=record.nickname,original=key(name);
+      if(!original)continue;
+      let suffix=nextSuffix.get(original);
+      if(suffix===undefined){nextSuffix.set(original,2);continue;}
+      let candidate,candidateKey;
+      do{
+        candidate=name+' ('+suffix+')';
+        suffix++;
+        candidateKey=key(candidate);
+      }while(reserved.has(candidateKey));
+      record.nickname=candidate;reserved.add(candidateKey);
+      nextSuffix.set(original,suffix);renamed++;
+    }
+    return renamed;
   }
   const paymentFields=['holder','brand','number','month','year','cvv','paymentType'];
   const exportFlag=value=>value===true||String(value).trim().toLowerCase()==='true';
@@ -4067,12 +4783,16 @@
     const extended=domestic&&/^(\d{5})[- ]?(\d{4})$/.exec(postal);
     return extended?extended[1]:postal;
   }
-  function checkoutRecord(row,card,cvv,format,disabled=new Set(),retailer=''){
+  function checkoutRecord(row,card,cvv,format,disabled=new Set(),retailer='',nickname=row.nickname){
     const info=card||{},number=checkoutText(info.number).replace(/[ -]/g,''),month=checkoutText(info.month).trim(),year=checkoutText(info.year).trim();
-    const record={...row,nickname:exportedNickname(row.nickname,format),number,month:/^\d{1,2}$/.test(month)?month.padStart(2,'0'):month,year:/^\d{2}$/.test(year)?'20'+year:year,
+    const record={...row,nickname:exportedNickname(nickname,format),number,month:/^\d{1,2}$/.test(month)?month.padStart(2,'0'):month,year:/^\d{2}$/.test(year)?'20'+year:year,
       cvv,holder:info.holder||'',brand:info.brand||'',paymentType:info.paymentType||'',
       billingPhone:row.billingPhone??row.phone};
     if(retailer==='Target')formatTargetExport(record);
+    if(format==='shikari'){
+      if(isUSAddress(record.country))record.country='US';
+      if(isUSAddress(record.billingCountry))record.billingCountry='US';
+    }
     record.zip=profilePostal(record.zip,record.country);
     record.billingZip=profilePostal(record.billingZip,record.billingCountry||record.country);
     for(const key of disabled)record[key]='';
@@ -4155,7 +4875,7 @@
     if(aycd)types.value='json';
     else if(!types.value||types.value==='json')types.value='csv';
   }
-  function showFormatNote(format,kind,records,disabled){
+  function showFormatNote(format,kind,records,disabled,renamed){
     const note=get('ec-format-note');
     let message='';
     if(format==='sniped'){
@@ -4169,7 +4889,8 @@
     }
     const emailNote=disabled.has('email')?'The Email column is disabled. Exported email fields will be blank.':
       'Each exported email field uses the assigned retail account’s email.';
-    note.textContent=[message,emailNote].filter(Boolean).join(' ');note.hidden=false;
+    const nameNote=renamed?renamed.toLocaleString()+' repeated profile '+(renamed===1?'name will get a number suffix.':'names will get number suffixes.'):'';
+    note.textContent=[message,emailNote,nameNote].filter(Boolean).join(' ');note.hidden=false;
   }
   function refreshCheckout(){
     get('ec-download-export').disabled=true;if(!checkoutScope)return;
@@ -4183,12 +4904,12 @@
     if(pending)warnings.push(pending.toLocaleString()+(pending===1?' pending profile is':' pending profiles are')+' included. Missing account or card details will be blank.');
     if(disabledDestinationCount(list,allShippingDestinations()))warnings.push('This export includes a disabled shipping destination.');
     const event=currentEvent();
-    if(!event.sharing){const others=otherListAccounts(event,list);if(rows.some(row=>others.has(row.accountId)))warnings.push('Some accounts are also assigned to other lists in this event.');}
+    if(!event.sharing&&!list.customAccounts){const others=otherListAccounts(event,list);if(rows.some(row=>others.has(row.accountId)))warnings.push('Some accounts are also assigned to other lists in this event.');}
     const fields=new Map(),checkedCards=new Set();
     const paymentIssues=new Set(['card number','expiration month','expiration year','security code']);
     for(const row of rows){
       const id=cardIds.get(row.card),card=cards.get(id);
-      const rec=checkoutRecord(row,card,codes.get(id)??card?.cvv??'',format,disabled,list.retailer||'Target');
+      const rec=checkoutRecord(row,card,codes.get(id)??card?.cvv??'',format,disabled,list.retailer||'Target',checkoutNickname(list,row));
       const issues=checkoutProblems(format,rec,disabled);
       for(const issue of issues){
         const payment=paymentIssues.has(issue);
@@ -4204,7 +4925,8 @@
       const subject=paymentIssues.has(issue)?'card':'profile';
       warnings.push(issue+' missing or invalid on '+count.toLocaleString()+' '+subject+(count===1?'':'s')+' ('+(count===1?'':'e.g. ')+sample+').');
     }
-    showFormatNote(format,kind,records,disabled);
+    const renamed=makeExportNamesUnique(records);
+    showFormatNote(format,kind,records,disabled,renamed);
     checkoutProblemList(warnings);
     const button=get('ec-download-export');
     button.textContent='Export '+kind.toUpperCase()+(warnings.length?' anyway':'');
@@ -4251,11 +4973,16 @@
     if(checkoutBusy||!checkoutScope)return;
     if(checkoutScope.list!==currentList()||checkoutScope.eventId!==activeEvent){closeCheckout();return;}
     const records=refreshCheckout();if(!records)return;
-    const format=get('ec-export-format').value,list=currentList(),event=currentEvent(),instant=new Date(),id=Array.from(crypto.getRandomValues(new Uint8Array(8)),byte=>byte.toString(16).padStart(2,'0')).join('');
+    const format=get('ec-export-format').value,list=currentList(),event=currentEvent(),instant=new Date();
     const kind=get('ec-export-filetype').value;
     const name=get('ec-export-name').value.trim()||list.name;
     let filename=exportFilename(name,kind,instant);
-    const accounts=new Map(masterAccounts.map(account=>[account.id,account])),summary={id,eventId:event.id,eventName:event.name,listId:list.id,listName:list.name,bot:format,format,at:instant.toISOString(),profiles:checkoutScope.rows.map((row,index)=>({accountId:accounts.get(row.accountId)?.parcelKey??row.accountId??null,addressId:row.parentAddressId,...(row.addressId!==row.parentAddressId?{destinationId:row.addressId}:{}),cardId:list.disabledColumns?.has('card')?null:cardIds.get(row.card)??null,nickname:records[index].nickname}))};
+    let summary=null;
+    if(!list.customAccounts){
+      const id=Array.from(crypto.getRandomValues(new Uint8Array(8)),byte=>byte.toString(16).padStart(2,'0')).join('');
+      const accounts=new Map(masterAccounts.map(account=>[account.id,account]));
+      summary={id,eventId:event.id,eventName:event.name,listId:list.id,listName:list.name,bot:format,format,at:instant.toISOString(),profiles:checkoutScope.rows.map((row,index)=>({accountId:accounts.get(row.accountId)?.parcelKey??row.accountId??null,addressId:row.parentAddressId,...(row.addressId!==row.parentAddressId?{destinationId:row.addressId}:{}),cardId:list.disabledColumns?.has('card')?null:cardIds.get(row.card)??null,nickname:records[index].nickname}))};
+    }
     checkoutBusy=true;get('ec-download-export').disabled=true;get('ec-close-export').disabled=true;
     try{
       const payload=kind==='xlsx'?makeTextWorkbook(checkoutMatrix(format,records)):kind==='json'?encodeAycdJSON(records):encodeCheckoutCSV(format,records);
@@ -4265,7 +4992,7 @@
       }
       list.format=format;
       closeCheckout();exportResult.textContent=records.length+' profiles exported · '+filename;
-      if(typeof recordProfileExport==='function'){try{await recordProfileExport(summary);}catch{exportResult.textContent+=' · history could not be saved';}}
+      if(summary&&typeof recordProfileExport==='function'){try{await recordProfileExport(summary);}catch{exportResult.textContent+=' · history could not be saved';}}
     }catch(error){
       if(error?.name==='ExportFileExistsError'){
         checkoutBusy=false;get('ec-download-export').disabled=false;get('ec-export-issue').textContent=error.message;
@@ -4413,6 +5140,7 @@ function redrawSyncedWorkspace(){
   // Preserve saved rules in workspaces created before the editor was removed.
   let labelExpressions=[];
   function resetWorkspace(){
+    customProfileId='';customRecords.clear();customDialog.close();modeEventIds.clear();workspaceVersion=2;
     resetAISettings();
     resetAiSheet();
     resetLiveSync();
@@ -4551,7 +5279,7 @@ function redrawSyncedWorkspace(){
   }
   function protectControls(on){
     for(const id of ['ec-coordinator-view','ec-sources','ec-app-settings'])get(id).inert=on;
-    for(const tab of get('ec-source-tabs').querySelectorAll('#ec-show-coordinator,#ec-show-settings,[data-sources-tab]'))tab.disabled=on;
+    for(const tab of get('ec-source-tabs').querySelectorAll('#ec-show-coordinator,#ec-show-cleanup,#ec-show-settings,[data-sources-tab]'))tab.disabled=on;
   }
   async function loadWorkspace(){
     if(loading)return;
@@ -4561,7 +5289,7 @@ function redrawSyncedWorkspace(){
     try{
       profileScope=scope;
       if(first){
-        await readState();
+        await readState();customProfileId=scope;
         const address=directoryAddresses()[0];
         selectedAddress=address?.id??null;
         selectedPerson=address?.personId??people[0]?.id??null;
@@ -4610,7 +5338,7 @@ function mergeWorkspace(localBase, local, remoteBase, remote, choice=null) {
     cards:'Card',groups:'Card group',events:'Event',lists:'Profile list',ledger:'Export entry',shippingVariants:'Shipping destination',labelExpressions:'Saved rule'};
   const pairs=new Set(['accountKeys','sourceBaselines','names','edits']);
   const sets=new Set(['groupIds','disabledColumns','removedAccountKeys']);
-  const allocation=['quantity','chosen','cards','cardGroupNames','useUngroupedCards','additionalCardLabels','accountGroupIds','pool','mode','basis','seed','retailer','rows','lastAssignments','nicknameCounters','names'];
+  const allocation=['quantity','chosen','cards','cardGroupNames','useUngroupedCards','additionalCardLabels','accountGroupIds','pool','mode','basis','seed','retailer','rows','lastAssignments','nicknameCounters','names','cleanupLayout','cleanupLimit'];
   function clash(label,l,r){conflicts.add(label);return choice==='mine'?l:r;}
   function recipientKey(value){
     if(typeof value!=='string')return absent;
@@ -4791,10 +5519,13 @@ function mergeWorkspace(localBase, local, remoteBase, remote, choice=null) {
     for(const card of s.cards||[]){cardLabels.set(card.label,card.id);unique('card:'+norm(card.label),'cards',card.id,'Duplicate card label');}
     for(const group of s.accountGroups||[])unique(JSON.stringify(['group',group.retailer,norm(group.name)]),'accountGroups',group.id,'Duplicate retail account group');
     for(const acc of s.accounts||[]){
-      for(const login of new Set([norm(acc.email),norm(acc.username)].filter(Boolean)))unique(JSON.stringify(['login',acc.retailer,login]),'accounts',acc.id,'Duplicate retail login');
+      for(const login of retailLoginKeys(acc))unique(JSON.stringify(['login',normalized(acc.retailer),login]),'accounts',acc.id,'Duplicate retail login');
       for(const id of acc.groupIds||[])if(accountGroups.get(id)?.retailer!==acc.retailer)report('Retail account group membership',[['accounts',acc.id],['accountGroups',id]]);
     }
-    for(const address of s.addresses||[])if(address.personId&&!people.has(address.personId))report('Address owner',[['addresses',address.id],['people',address.personId]]);
+    for(const address of s.addresses||[]){
+      if(address.placeholder===true)unique('placeholder:'+destinationLocationKey(address),'addresses',address.id,'Duplicate Placeholder address');
+      if(address.personId&&!people.has(address.personId))report('Address owner',[['addresses',address.id],['people',address.personId]]);
+    }
     function checkCard(label,field,key){
       if(!label||cardLabels.has(label))return;
       const linked=(ours.cards||[]).find(c=>c.label===label)||(saved.cards||[]).find(c=>c.label===label);
@@ -4855,17 +5586,18 @@ function packList(list){
   return {id:list.id,name:list.name,format:list.format,quantity:list.quantity,chosen:[...list.chosen],destinationSelection:1,cards:[...list.cards],pool:list.pool,mode:list.mode,basis:list.basis,seed:list.seed,
     retailer:list.retailer||'Target',cardGroupNames:groups.map(group=>group.name),useUngroupedCards:list.useUngroupedCards,
     ...(groups.length||list.useUngroupedCards?{additionalCardLabels:additionalCardSelection(list,groups)}:{}),
+    ...(list.cleanupWins?{cleanupLayout:list.cleanupLayout,cleanupLimit:list.cleanupLimit}:{}),
     sort:list.sort,names:[...list.names],edits:[...list.edits],nicknameCounters:list.nicknameCounters,
     accountEmailColumn:true,disabledColumns:[...list.disabledColumns],accountGroupIds:list.accountGroupIds??null,lastAssignments:list.lastAssignments||[],rows:list.rows.map(row=>[row.accountId,row.addressId,row.card])};
 }
 function snapshotState(){
-  return {version:2,people,addresses,accounts:masterAccounts.map(safeCopy),accountGroups,removedAccountKeys:[...removedAccountKeys],labelExpressions,
+  return {version:workspaceVersion,people,addresses,accounts:masterAccounts.map(safeCopy),accountGroups,removedAccountKeys:[...removedAccountKeys],labelExpressions,
     cards:masterCards.map(label=>({label,id:cardIds.get(label),lastFour:cardLastFour.get(label)||'',network:cardNetworks.get(cardIds.get(label))||'',billing:cardBilling.get(cardIds.get(label))||null})),
-    groups:cardGroups,events:events.map(event=>({id:event.id,name:event.name,sharing:event.sharing,selectedListId:sharedSelectedList(event),lists:event.lists.map(packList)})),
+    groups:cardGroups,events:events.map(event=>({id:event.id,name:event.name,sharing:event.sharing,...(event.mode==='cleanup'?{mode:'cleanup'}:{}),selectedListId:sharedSelectedList(event),lists:event.lists.map(packList)})),
     selected:{event:sharedSelectedEvent()},serials:{sourceSerial,eventSerial,localAccountSerial,accountSerial,nextCardId},
     accountKeys:[...accountIds],sourceBaselines:[...lastSources].map(([key,row])=>[key,safeCopy(row)]),ledger:exportLedger};
 }
-function savedList(saved){
+function savedList(saved,cleanup=false){
   const list=makeList(saved.id,saved.name,saved.format);
   list.accountGroupIds=Array.isArray(saved.accountGroupIds)?saved.accountGroupIds:null;
   for(const key of ['quantity','pool','mode','basis','seed','retailer','sort'])if(key in saved)list[key]=saved[key];
@@ -4890,6 +5622,11 @@ function savedList(saved){
   // A legacy list could hide the shipping contact while showing the assigned retail login.
   if(!saved.accountEmailColumn&&!list.disabledColumns.has('login'))list.disabledColumns.delete('email');
   list.nicknameCounters=Object.assign(Object.create(null),saved.nicknameCounters);
+  if(cleanup){
+    list.cleanupWins=[];list.cleanupNicknames=new Map();
+    list.cleanupLayout=saved.cleanupLayout||'bulk';list.cleanupLimit=saved.cleanupLimit??3;
+    return list;
+  }
   const byAccount=new Map(masterAccounts.map(row=>[row.id,row])),byAddress=new Map(allShippingDestinations().map(row=>[row.id,row]));
   const counts=new Map();
   list.rows=saved.rows.flatMap(([id,addressId,card])=>{
@@ -4899,7 +5636,8 @@ function savedList(saved){
   return list;
 }
 function unpackState(state){
-  if(![1,2].includes(state.version)||!Array.isArray(state.events))throw Error('Unsupported saved workspace.');
+  if(![1,2,3].includes(state.version)||!Array.isArray(state.events))throw Error('Unsupported saved workspace.');
+  workspaceVersion=Math.max(2,state.version);
   labelExpressions=state.labelExpressions||[];
   rememberSharedNavigation(state);
   clearHierarchyUndo();
@@ -4932,11 +5670,12 @@ function unpackState(state){
   const changedPools=[],loose=ungroupedCardLabels();
   for(const saved of state.events){
     const event=makeEvent(saved.id,saved.name);
+    if(saved.mode==='cleanup')event.mode='cleanup';
     event.sharing=!!saved.sharing;
     const legacy=state.version===1;
     const lists=legacy?['sniped','shikari'].map(format=>({basis:'person',...saved[format],id:format,name:formatLabel(format),format})):saved.lists;
     event.lists=lists.map(config=>{
-      const list=savedList(config);
+      const list=savedList(config,event.mode==='cleanup');
       // Concurrent saves can merge a newly selected pool with newer directory membership.
       if(Array.isArray(config.additionalCardLabels)){
         const selected=cardsFromPools(selectedCardGroups(list),list.useUngroupedCards?loose:[],config.additionalCardLabels);
@@ -4951,7 +5690,7 @@ function unpackState(state){
   }
   for(const [event,list] of changedPools)rebuildList(event,list);
   activeEvent=events.some(event=>event.id===state.selected.event)?state.selected.event:events[0]?.id||null;
-  restoreTabNavigation();
+  restoreTabNavigation();restoreModeEvent();
   drawCardGroups();renderEvents();
 }
 function workspaceHasPendingChanges(){
@@ -4972,9 +5711,11 @@ async function readState({ifClean=false}={}){
   if(ifClean)lastAck=JSON.stringify(snapshotState());
   saveNote.textContent=revision?'Saved':'';
 }
-function saveFailureMessage(status){
+const RETAIL_DUPLICATE='This workspace already has that retail login or account ID. Review the retailer’s saved accounts and try again.';
+function saveFailureMessage(status,detail=''){
   if(status===401||status===403)return 'Save paused. Refresh the workspace and retry.';
   if(status===413)return 'The workspace exceeds the save size limit. Reduce the batch and retry.';
+  if(status===422&&detail===RETAIL_DUPLICATE)return detail;
   if(status===400||status===422)return 'Save rejected. Check the edited fields and retry.';
   return 'Save interrupted. Your edits are still here. Choose Refresh workspace to retry.';
 }
@@ -5004,7 +5745,10 @@ async function savePendingWorkspace(){
       if(!reconcileWorkspace(latest))throw requestError(409,'Waiting to sync.');
       continue;
     }
-    if(!response.ok)throw requestError(response.status,saveFailureMessage(response.status));
+    if(!response.ok){
+      const detail=response.status===422?(await response.json().catch(()=>({}))).detail:'';
+      throw requestError(response.status,saveFailureMessage(response.status,detail));
+    }
     const result=await response.json();
     if(result.profileId!==profileScope||result.revision!==revision+1)throw Error('Could not confirm the saved revision.');
     revision=result.revision;lastAck=packed;acknowledgedState=JSON.parse(packed);secretVersions=result.secretRevisions||{};
@@ -5020,7 +5764,7 @@ async function flushPersistence(){
   if(saving){await saving;if(inFlightDirty)return flushPersistence();return;}
   saving=savePendingWorkspace();
   try{await saving;}catch(error){
-    if(error.status!==409)saveNote.textContent=saveFailureMessage(error.status);
+    if(error.status!==409)saveNote.textContent=saveFailureMessage(error.status,error.message);
     inFlightDirty=true;throw error;
   }finally{saving=null;}
   if(inFlightDirty)return flushPersistence();
@@ -5273,7 +6017,7 @@ async function resolveSyncConflict(choice){
       return;
     }
     await flushPersistence();
-  }catch(error){if(error.status!==409)saveNote.textContent=saveFailureMessage(error.status);}
+  }catch(error){if(error.status!==409)saveNote.textContent=saveFailureMessage(error.status,error.message);}
   finally{for(const button of buttons)button.disabled=false;scheduleLiveUpdate();}
 }
 get('ec-sync-keep').addEventListener('click',()=>resolveSyncConflict('mine'));
@@ -5565,8 +6309,17 @@ window.addEventListener('pagehide',()=>{keyInput.value='';cancelKeyRemoval();upd
       throw Error('The sheet changed. Close this dialog to sync, then run the edit again.');
     }
   }
-  async function requestAiValues(cells,instruction,request){
+  function protectCustomProcessing(list,values){
+    if(!list.customAccounts)return;
+    const text=normalized(values.join('\n'));
+    if(text.includes('@')&&list.customAccounts.some(account=>{
+      const email=normalized(account.email);
+      return email&&text.includes(email);
+    }))throw Error('Remove pasted Custom account emails from this edit before sending it.');
+  }
+  async function requestAiValues(list,cells,instruction,request){
     const input=cells.map(({id,field,value})=>({id,field,value}));
+    protectCustomProcessing(list,[instruction,...input.map(cell=>cell.value)]);
     const response=await privateRequest('/api/event-coordinator/ai/process',{method:'POST',signal:request.signal,
       body:JSON.stringify({instruction,cells:input})});
     const result=await response.json().catch(()=>({}));
@@ -5604,12 +6357,12 @@ window.addEventListener('pagehide',()=>{keyInput.value='';cancelKeyRemoval();upd
     const request=new AbortController();aiRequest=request;
     setAiRunning(true);aiSettings.hidden=true;aiStatus.textContent='Checking cells…';
     try{
-      await flushPersistence();
+      if(!list.customAccounts)await flushPersistence();
       if(request.signal.aborted)return;
       const expected=revision;
       await requireAiRevision(expected,request);
       aiStatus.textContent='Processing '+cells.length+' '+(cells.length===1?'cell':'cells')+'…';
-      const output=await requestAiValues(cells,instruction,request);
+      const output=await requestAiValues(list,cells,instruction,request);
       await requireAiRevision(expected,request);
       if(!request.signal.aborted)applyAiCells(list,cells,output);
     }catch(error){

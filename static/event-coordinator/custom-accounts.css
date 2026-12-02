@@ -1,0 +1,87 @@
+#event-coordinator .ec-custom-list-actions,
+#event-coordinator .ec-custom-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#event-coordinator #ec-custom-account-dialog {
+  width: min(540px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: clamp(14px, 4vw, 20px);
+  overflow: auto;
+  color: var(--ec-text);
+  background: var(--ec-panel);
+  border: 1px solid var(--ec-line);
+  border-radius: 12px;
+  box-shadow: 0 22px 65px #090410ba;
+}
+
+#event-coordinator #ec-custom-account-dialog::backdrop {
+  background: #090412a8;
+  backdrop-filter: blur(3px);
+}
+
+#event-coordinator #ec-custom-form {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+
+#event-coordinator #ec-custom-form :is(h2, p) {
+  margin: 0;
+}
+
+#event-coordinator #ec-custom-form h2 {
+  font-size: 19px;
+}
+
+#event-coordinator #ec-custom-form label {
+  font-weight: 650;
+  font-size: 13px;
+}
+
+#event-coordinator #ec-custom-email-text {
+  display: block;
+  width: 100%;
+  min-height: 78px;
+  max-height: 44dvh;
+  padding: 8px;
+  resize: vertical;
+  color: var(--ec-text);
+  background: var(--ec-bg);
+  border: 1px solid var(--ec-line);
+  border-radius: 6px;
+  font: 13px/1.5 var(--ec-mono);
+}
+
+#event-coordinator[data-privacy-mode=on] #ec-custom-email-text {
+  -webkit-text-security: disc;
+}
+
+#event-coordinator #ec-custom-email-text[aria-invalid=true] {
+  border-color: var(--ec-alert);
+}
+
+#event-coordinator #ec-custom-status {
+  color: var(--ec-alert);
+  font-size: 12px;
+}
+
+#event-coordinator #ec-custom-status:empty {
+  display: none;
+}
+
+#event-coordinator .ec-custom-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 3px;
+}
+
+@media (pointer: coarse) {
+  #event-coordinator #ec-custom-email-text {
+    font-size: 16px;
+  }
+}

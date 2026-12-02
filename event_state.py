@@ -3,6 +3,8 @@ import asyncio
 import json
 import os
 import re
+import unicodedata
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +22,8 @@ BLOCKED = {'cvv', 'cvv2', 'cvc', 'cvc2', 'ccv', 'csc', 'cid', 'securitycode', 'c
            'cccvv', 'cccvc', 'cardcvv', 'cardcvc', 'paymentsecuritycode', 'cardverificationcode',
            'cardverificationvalue', 'password', 'pan', 'cardnumber', 'number', 'proto', 'constructor', 'prototype'}
 LIMIT = 12 * 1024 * 1024
+RETAIL_DUPLICATE = 'This workspace already has that retail login or account ID. Review the retailer’s saved accounts and try again.'
+LOGIN_EDGE_SPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 
 
 def reject():
@@ -112,10 +116,18 @@ def valid_layout(state):
             continue
         if not isinstance(event.get('name'), str) or not isinstance(event.get('lists'), list):
             return False
+        mode = event.get('mode', 'coordinator')
+        if mode not in ('coordinator', 'cleanup') or (mode == 'cleanup' and state['version'] != 3):
+            return False
         list_ids = set()
         for config in event['lists']:
             if not valid_list_config(config):
                 return False
+            if mode == 'cleanup':
+                limit = config.get('cleanupLimit', 3)
+                if (config.get('cleanupLayout', 'bulk') not in ('bulk', 'individual')
+                        or type(limit) is not int or not 1 <= limit <= 100 or config['rows']):
+                    return False
             identity = config.get('id')
             if not isinstance(identity, str) or not re.fullmatch(r'(?:list-[0-9a-f]{32}|sniped|shikari)', identity) or identity in list_ids:
                 return False
@@ -212,15 +224,46 @@ def secret_revisions(box, revision):
     return {kind: dict.fromkeys(box[kind], revision) for kind in ('cards', 'passwords')}
 
 
+def retail_key(value):
+    # Match the workspace's JavaScript NFKC, trim, and lowercase normalization.
+    return unicodedata.normalize('NFKC', value).strip(LOGIN_EDGE_SPACE).lower() if isinstance(value, str) else ''
+
+
+def retail_login_claims(accounts):
+    claims = {}
+    for account in accounts:
+        retailer = retail_key(account.get('retailer'))
+        if not retailer:
+            continue
+        for field in ('email', 'username'):
+            login = retail_key(account.get(field))
+            if login:
+                claims.setdefault((retailer, login), set()).add(account['id'])
+    return claims
+
+
+def creates_duplicate_retail_account(previous, proposed):
+    before_ids = Counter(account['id'] for account in previous)
+    if any(count > 1 and count > before_ids[identity]
+           for identity, count in Counter(account['id'] for account in proposed).items()):
+        return True
+    before_claims = retail_login_claims(previous)
+    return any(len(ids) > 1 and not ids <= before_claims.get(key, set())
+               for key, ids in retail_login_claims(proposed).items())
+
+
 def save_box(resources, revision, state, changes):
     with resources.database.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         current, box = read_box(db, resources)
         if revision != current:
             raise HTTPException(409, 'Another session saved changes. Reload the current revision.')
-        if not isinstance(state, dict) or type(state.get('version')) is not int or state['version'] not in (1,2) or set(state) - STATE_FIELDS:
+        if not isinstance(state, dict) or type(state.get('version')) is not int or state['version'] not in (1, 2, 3) or set(state) - STATE_FIELDS:
             reject()
-        if state['version'] == 1 and (box.get('state') or {}).get('version') == 2:
+        saved_version = (box.get('state') or {}).get('version')
+        if saved_version == 3 and state['version'] < 3:
+            raise HTTPException(409, 'This workspace now supports Cleanup Crew. Refresh Event Manager.')
+        if state['version'] == 1 and saved_version == 2:
             raise HTTPException(409, 'This workspace now uses named lists. Refresh Event Manager.')
         for field in ('people', 'addresses', 'accounts', 'cards', 'groups', 'events', 'sourceBaselines', 'accountKeys'):
             if not isinstance(state.get(field), list):
@@ -238,6 +281,8 @@ def save_box(resources, revision, state, changes):
             reject()
         if not all(isinstance(row, dict) and isinstance(row.get('id'), int) for row in state['accounts']):
             reject()
+        if creates_duplicate_retail_account((box.get('state') or {}).get('accounts', []), state['accounts']):
+            raise HTTPException(422, RETAIL_DUPLICATE)
         if not all(isinstance(row, dict) and isinstance(row.get('id'), str) for row in state['cards']):
             reject()
         card_ids = {row['id'] for row in state['cards']}

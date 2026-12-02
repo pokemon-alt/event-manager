@@ -2,12 +2,16 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="parcel-workspace" content="standalone"><meta name="color-scheme" content="dark"><title>Event Manager</title>
 <link rel="stylesheet" href="/static/event-coordinator/workspace.css"><link rel="stylesheet" id="ec-source-colors" href="/static/event-coordinator/colors.css">
+<link rel="stylesheet" href="/static/event-coordinator/custom-accounts.css">
+<link rel="stylesheet" href="/static/event-coordinator/cleanup-crew.css">
+<script defer src="/static/event-coordinator/custom-accounts.js"></script>
+<script defer src="/static/event-coordinator/cleanup-allocation.js"></script>
 <script defer src="/static/event-coordinator/workspace.js"></script></head><body><div id="event-coordinator" aria-label="Event Manager">
 
 
 
 
-  <div class="ec-brand"><span class="ec-sigil" aria-hidden="true">✳</span><div><h1>Event Manager</h1></div><nav class="ec-worknav" id="ec-source-tabs" aria-label="Workspace"><button type="button" id="ec-show-coordinator" aria-pressed="true" aria-controls="ec-coordinator-view" class="cursor-interaction">Coordinator</button><button type="button" class="cursor-interaction" data-sources-tab="people" aria-controls="ec-settings-people" aria-pressed="false">People &amp; addresses</button><button type="button" class="cursor-interaction" data-sources-tab="accounts" aria-controls="ec-settings-accounts" aria-pressed="false">Retail accounts</button><button type="button" class="cursor-interaction" data-sources-tab="cards" aria-controls="ec-settings-cards" aria-pressed="false">Cards</button><button type="button" id="ec-show-settings" class="cursor-interaction" aria-controls="ec-app-settings" aria-pressed="false" hidden>Settings</button><button type="button" id="ec-privacy-mode" data-ec-privacy-toggle aria-label="Privacy Mode" aria-pressed="false">Privacy Mode <span aria-hidden="true">Off</span></button></nav><span class="ec-sample">Private workspace</span></div>
+  <div class="ec-brand"><span class="ec-sigil" aria-hidden="true">✳</span><div><h1>Event Manager</h1></div><nav class="ec-worknav" id="ec-source-tabs" aria-label="Workspace"><button type="button" id="ec-show-coordinator" aria-pressed="true" aria-controls="ec-coordinator-view" class="cursor-interaction">Coordinator</button><button type="button" id="ec-show-cleanup" aria-pressed="false" aria-controls="ec-coordinator-view">Cleanup Crew</button><button type="button" class="cursor-interaction" data-sources-tab="people" aria-controls="ec-settings-people" aria-pressed="false">People &amp; addresses</button><button type="button" class="cursor-interaction" data-sources-tab="accounts" aria-controls="ec-settings-accounts" aria-pressed="false">Retail accounts</button><button type="button" class="cursor-interaction" data-sources-tab="cards" aria-controls="ec-settings-cards" aria-pressed="false">Cards</button><button type="button" id="ec-show-settings" class="cursor-interaction" aria-controls="ec-app-settings" aria-pressed="false" hidden>Settings</button><button type="button" id="ec-privacy-mode" data-ec-privacy-toggle aria-label="Privacy Mode" aria-pressed="false">Privacy Mode <span aria-hidden="true">Off</span></button></nav><span class="ec-sample">Private workspace</span></div>
   <div id="ec-coordinator-view">
   <div class="ec-events ec-hierarchy-strip"><span class="ec-strip-label">Events</span><div id="ec-event-buttons" class="ec-event-buttons" role="tablist" aria-label="Events"></div><button type="button" id="ec-new-add" class="ec-strip-add" aria-label="Add event" title="Add event">+</button></div>
   <div class="ec-main">
@@ -17,17 +21,25 @@
     <div id="ec-list-panel" role="tabpanel" hidden>
       <div id="ec-list-setup">
       <div class="ec-boxes">
-        <section class="ec-box" aria-label="People and addresses configuration"><h3>People / Addresses</h3><details><summary class="cursor-interaction">Select people and addresses</summary><div class="ec-options" id="ec-address-options"></div></details><div id="ec-address-chips" class="ec-chips" aria-live="polite"></div></section>
-        <section class="ec-box" aria-label="Retail accounts configuration"><h3>Retail accounts</h3><details><summary id="ec-pool-title" class="cursor-interaction">Target · saved accounts</summary><div class="ec-options"><label class="ec-field">Retailer for this list<select id="ec-list-retailer" class="cursor-interaction"><option>Target</option><option>Walmart</option><option>Riot</option></select></label><label class="ec-option"><input id="ec-pool" type="checkbox" class="cursor-interaction"><span id="ec-pool-caption">Use saved accounts</span></label><div id="ec-account-group-options"></div></div></details><div id="ec-account-chips" class="ec-chips" aria-live="polite"></div><div id="ec-account-count" class="ec-pool-count" aria-live="polite">980 unused in this event</div><button type="button" id="ec-select-unused" class="cursor-interaction">Select all unused accounts</button><label class="ec-check"><input id="ec-sharing" type="checkbox" class="cursor-interaction">Allow account sharing between lists</label></section>
-        <section class="ec-box" aria-label="Cards configuration"><h3>Card groups</h3><div id="ec-card-options" role="group" aria-label="Card groups"></div><div id="ec-card-chips" class="ec-chips"></div><p id="ec-no-card-groups" class="ec-source-note" hidden>No cards available.</p></section>
+        <section class="ec-box ec-private-transient" id="ec-cleanup-accounts" aria-labelledby="ec-cleanup-heading" hidden>
+          <h3 id="ec-cleanup-heading">Checkout accounts</h3>
+          <button type="button" id="ec-cleanup-custom-list" aria-haspopup="dialog">Custom list</button>
+          <span id="ec-cleanup-win-count" role="status"></span>
+          <label id="ec-cleanup-prefix-control" hidden>Nickname prefix<input type="text" id="ec-cleanup-prefix" maxlength="512" autocomplete="off" placeholder="Custom list"></label>
+        </section>
+        <section class="ec-box" id="ec-people-setup" aria-label="People and addresses configuration"><h3>People / Addresses</h3><details><summary class="cursor-interaction">Select people and addresses</summary><div class="ec-options" id="ec-address-options"></div></details><div id="ec-address-chips" class="ec-chips" aria-live="polite"></div></section>
+        <section class="ec-box" id="ec-retail-setup" aria-label="Retail accounts configuration"><h3>Retail accounts</h3><details><summary id="ec-pool-title" class="cursor-interaction">Target · saved accounts</summary><div class="ec-options"><label class="ec-field">Retailer for this list<select id="ec-list-retailer" class="cursor-interaction"><option>Target</option><option>Walmart</option><option>Riot</option></select></label><label class="ec-option"><input id="ec-pool" type="checkbox" class="cursor-interaction"><span id="ec-pool-caption">Use saved accounts</span></label><div id="ec-account-group-options"></div></div></details><div id="ec-account-chips" class="ec-chips" aria-live="polite"></div><div id="ec-account-count" class="ec-pool-count" aria-live="polite">980 unused in this event</div><div class="ec-custom-list-actions"><button type="button" id="ec-custom-list" aria-haspopup="dialog">Custom list</button><button type="button" id="ec-select-unused" class="cursor-interaction">Select all unused accounts</button></div><label class="ec-check"><input id="ec-sharing" type="checkbox" class="cursor-interaction">Allow account sharing between lists</label></section>
+        <section class="ec-box" id="ec-card-setup" aria-label="Cards configuration"><h3>Card groups</h3><div id="ec-card-options" role="group" aria-label="Card groups"></div><div id="ec-card-chips" class="ec-chips"></div><p id="ec-no-card-groups" class="ec-source-note" hidden>No cards available.</p></section>
       </div>
-      <div class="ec-controls"><label class="ec-field ec-number" for="ec-quantity">Profiles<input id="ec-quantity" type="number" min="0" step="1" value="10"></label><label class="ec-field ec-mode" for="ec-mode">Distribution<select id="ec-mode" class="cursor-interaction"><option value="even">Evenly</option><option value="random">Randomly</option></select></label><label class="ec-field ec-basis" for="ec-basis">Balance by<select id="ec-basis" class="cursor-interaction"><option value="person">Person</option><option value="address">Address</option></select></label><span id="ec-live-status" class="ec-generation-note" aria-live="polite">Live sheet</span></div>
+      <div class="ec-controls"><label class="ec-field ec-number" id="ec-profile-count-control" for="ec-quantity">Profiles<input id="ec-quantity" type="number" min="0" step="1" value="10"></label><label class="ec-field" id="ec-cleanup-limit-control" for="ec-cleanup-limit">Max per address<input id="ec-cleanup-limit" type="number" min="1" max="100" step="1" inputmode="numeric" value="3"></label><label class="ec-field ec-mode" id="ec-distribution-control" for="ec-mode">Distribution<select id="ec-mode" class="cursor-interaction"><option value="even">Evenly</option><option value="random">Randomly</option></select></label><label class="ec-field ec-basis" for="ec-basis">Balance by<select id="ec-basis" class="cursor-interaction"><option value="person">Person</option><option value="address">Address</option></select></label><span id="ec-live-status" class="ec-generation-note" aria-live="polite">Live sheet</span></div>
       </div>
     <div id="ec-conflict" class="ec-conflict" role="alert" hidden></div>
-    <div class="ec-sheet-toolbar"><h2 class="ec-sheet-title">Profile sheet</h2><div class="ec-sheet-tools">
+    <p id="ec-account-capacity" class="ec-source-note" role="status" hidden></p>
+    <div class="ec-sheet-toolbar"><h2 class="ec-sheet-title">Profile sheet</h2><div id="ec-cleanup-layout-control" role="group" aria-label="Cleanup Crew assignment mode"><button type="button" id="ec-cleanup-bulk" aria-pressed="true">Bulk</button><button type="button" id="ec-cleanup-individual" aria-pressed="false">Individual</button></div><div class="ec-sheet-tools">
       <div class="ec-column-jumps" id="ec-column-jumps" role="group" aria-label="Spreadsheet columns"><button type="button" id="ec-open-columns" aria-haspopup="dialog">Columns…</button><button type="button" class="cursor-interaction" data-jump="nickname">Profile</button><button type="button" class="cursor-interaction" data-jump="firstName">Shipping</button><button type="button" class="cursor-interaction" data-jump="billingFirstName">Billing</button></div>
       <button type="button" id="ec-open-export" class="cursor-interaction">Export profiles…</button>
     </div></div>
+    <p id="ec-cleanup-capacity" class="ec-source-note" role="status" hidden></p>
     <span id="ec-export-result" class="ec-source-note" role="status"></span>
     <p id="ec-no-columns" hidden class="ec-source-note">All sheet columns are hidden. Open Columns to show them again.</p>
     <dialog id="ec-columns-dialog" aria-labelledby="ec-columns-heading">
@@ -62,15 +74,45 @@
       <div class="ec-source-actions"><button type="button" id="ec-defaults-cancel">Cancel</button><button type="button" id="ec-defaults-apply" class="ec-primary">Restore</button></div>
     </dialog>
     <div id="ec-sheet-scroll" class="ec-sheet"><table id="ec-profile-table" aria-label="Live profile sheet"><colgroup id="ec-column-widths"></colgroup><thead><tr id="ec-column-heads"></tr></thead><tbody id="ec-rows" aria-label="Live profiles"></tbody></table><div id="ec-empty" class="ec-empty" hidden></div></div>
-    <div class="ec-footer"><span id="ec-rendered-count">0 profiles</span><span>Cell edits are saved in this list</span></div>
+    <div class="ec-footer"><span id="ec-rendered-count">0 profiles</span><span id="ec-sheet-save-caption">Cell edits are saved in this list</span></div>
     <div id="ec-status" class="ec-status" aria-live="polite"></div>
     </div>
   </div>
   </div>
+  <dialog id="ec-custom-account-dialog" class="ec-private-transient" aria-labelledby="ec-custom-title">
+    <form id="ec-custom-form" autocomplete="off">
+      <h2 id="ec-custom-title">Custom account list</h2>
+      <p id="ec-custom-help" class="ec-source-note">Paste one email address per line. You can also paste <code>email:password</code> lines. Everything after the first colon is discarded.</p>
+      <label for="ec-custom-email-text">Email addresses</label>
+      <textarea id="ec-custom-email-text" rows="8" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="account@example.test" aria-describedby="ec-custom-help"></textarea>
+      <p class="ec-source-note">This list stays in this browser and applies only to the current profile list.</p>
+      <p id="ec-custom-status" role="status"></p>
+      <div class="ec-custom-dialog-actions">
+        <button type="button" id="ec-custom-use-saved" hidden>Use saved accounts</button>
+        <button type="button" id="ec-custom-clear" hidden>Clear custom list</button>
+        <button type="button" id="ec-custom-cancel">Cancel</button>
+        <button type="submit" id="ec-custom-apply" class="ec-primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="ec-cleanup-assignment" class="ec-private-transient" aria-labelledby="ec-cleanup-assignment-title">
+    <form id="ec-cleanup-assignment-form">
+      <h2 id="ec-cleanup-assignment-title">Assign checkout details</h2>
+      <p class="ec-source-note" id="ec-cleanup-assignment-account"></p>
+      <label>Address<select id="ec-cleanup-address"></select></label>
+      <label>Card group<select id="ec-cleanup-card-group"></select></label>
+      <div class="ec-source-actions"><button type="button" id="ec-cleanup-cancel">Cancel</button><button type="submit" id="ec-cleanup-save" class="ec-primary">Save assignment</button></div>
+    </form>
+  </dialog>
   <dialog id="ec-map-dialog" aria-labelledby="ec-map-title">
     <div class="ec-map-head"><div><small>SETTINGS / IMPORT</small><h2 id="ec-map-title">Import records</h2></div><button type="button" data-ec-privacy-toggle aria-label="Privacy Mode" aria-pressed="false">Privacy Mode <span aria-hidden="true">Off</span></button><button type="button" id="ec-map-close" aria-label="Close import">×</button></div>
     <div class="ec-map-body">
       <div class="ec-map-controls"><label>Choose or drop a file<input id="ec-map-file" type="file" accept=".csv,.tsv,.txt,text/plain,text/csv,text/tab-separated-values"></label><label>Separator<select id="ec-map-delimiter"><option value="auto">Detect automatically</option><option value=",">Comma (,)</option><option value=":">Colon (:)</option><option value=";">Semicolon (;)</option><option value="tab">Tab</option><option value="|">Pipe (|)</option><option value="custom">Custom…</option></select></label><label id="ec-map-custom-box" hidden>Custom separator<input id="ec-map-custom" type="text" maxlength="1" aria-label="Custom separator"></label></div>
+      <div class="ec-map-controls" id="ec-map-card-destination" role="group" aria-label="Card import destination" hidden>
+        <label>Destination card group<select id="ec-map-card-group"></select></label>
+        <label id="ec-map-card-group-name-label" hidden>New group name<input id="ec-map-card-group-name" type="text" maxlength="80" autocomplete="off"></label>
+        <label>Card label prefix (optional)<input id="ec-map-card-label-prefix" type="text" maxlength="78" autocomplete="off" placeholder="Travel → Travel 1"></label>
+      </div>
       <label class="ec-map-input">Source data<textarea id="ec-map-text" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste rows or choose a file above"></textarea></label>
       <div class="ec-map-switches"><label><input type="checkbox" id="ec-map-header" checked>First row contains column names</label><button id="ec-map-reveal" type="button" hidden>Show original column names</button><button id="ec-map-preset" type="button" hidden></button><span id="ec-map-source"></span></div>
       <section id="ec-map-table-section" hidden><h3>Map columns</h3><p>Choose what each column contains, or leave it set to Skip. The rows below preview your mapping.</p><div class="ec-map-scroll"><table><thead id="ec-map-headings"></thead><tbody id="ec-map-sample"></tbody></table></div></section>
@@ -101,8 +143,8 @@
   </section>
   <section id="ec-sources" aria-label="Source directory" hidden>
     <div id="ec-settings-people">
-    <div class="ec-source-header"><div><h2>People &amp; addresses</h2></div><div class="ec-source-actions"><button id="ec-new-person" class="cursor-interaction" type="button">+ Person</button><button id="ec-new-address" class="cursor-interaction" type="button">+ Address</button><button id="ec-import-toggle" class="cursor-interaction" aria-haspopup="dialog" type="button">Import CSV</button></div></div>
-    <div class="ec-source-layout"><div class="ec-source-directory"><span class="ec-source-kicker">Directory</span><div id="ec-source-list" role="region" aria-label="People and address directory" tabindex="0"></div></div><section class="ec-source-pane" id="ec-source-editor" aria-label="Selected master record" tabindex="0"></section></div>
+    <div class="ec-source-header"><div><h2>People &amp; addresses</h2></div><div class="ec-source-actions" id="ec-ordinary-people-actions"><button id="ec-new-person" class="cursor-interaction" type="button">+ Person</button><button id="ec-new-address" class="cursor-interaction" type="button">+ Address</button><button id="ec-import-toggle" class="cursor-interaction" aria-haspopup="dialog" type="button">Import CSV</button></div></div>
+    <div class="ec-source-layout"><div class="ec-source-directory ec-directory-with-placeholder"><span class="ec-source-kicker">Directory</span><button id="ec-placeholder-person" type="button" class="ec-person-row cursor-interaction" aria-current="false">Placeholder</button><div id="ec-source-list" role="region" aria-label="People and address directory" tabindex="0"></div></div><section class="ec-source-pane" id="ec-source-editor" aria-label="Selected master record" tabindex="0"></section></div>
     <div class="ec-source-status" id="ec-source-status" role="status"></div>
     </div>
     <div id="ec-settings-accounts" class="ec-inventory" hidden>

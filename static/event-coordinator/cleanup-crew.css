@@ -1,0 +1,86 @@
+#event-coordinator[data-cleanup-mode] :is(#ec-retail-setup, #ec-profile-count-control, #ec-distribution-control),
+#event-coordinator:not([data-cleanup-mode]) :is(#ec-cleanup-limit-control, #ec-cleanup-layout-control, #ec-cleanup-capacity),
+#event-coordinator[data-cleanup-mode][data-cleanup-layout="individual"] :is(#ec-people-setup, #ec-card-setup, #ec-cleanup-limit-control) {
+  display: none;
+}
+#event-coordinator[data-cleanup-mode][data-cleanup-layout="individual"] .ec-boxes {
+  grid-template-columns: minmax(0, 1fr);
+}
+#event-coordinator #ec-cleanup-win-count:not(:empty) {
+  color: var(--ec-muted);
+  font-size: 12px;
+}
+#event-coordinator #ec-cleanup-capacity {
+  margin: 0;
+  color: var(--ec-alert);
+}
+#event-coordinator #ec-cleanup-layout-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#event-coordinator #ec-cleanup-layout-control [aria-pressed="true"] {
+  border-color: var(--ec-accent);
+  color: var(--ec-accent);
+}
+#event-coordinator .ec-cleanup-assignment {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+#event-coordinator #ec-cleanup-assignment {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: 90dvh;
+  color: var(--ec-text);
+  background: var(--ec-panel);
+  border: 1px solid var(--ec-line);
+  border-radius: 10px;
+}
+#event-coordinator #ec-cleanup-assignment-form,
+#event-coordinator #ec-cleanup-assignment-form label,
+#event-coordinator #ec-cleanup-prefix-control {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+#event-coordinator #ec-cleanup-assignment-account {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1024px), (any-pointer: coarse) and (max-width: 1390px) {
+  #event-coordinator #ec-list-setup:has(.ec-box details[open]) {
+    position: relative;
+    z-index: 13;
+  }
+  #event-coordinator #ec-list-setup details[open] > .ec-options {
+    z-index: 14;
+    max-height: var(--ec-menu-height, 0px);
+  }
+}
+
+@media (max-width: 720px) and (orientation: portrait) {
+  #event-coordinator #ec-list-setup > .ec-controls {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    align-items: end;
+    gap: 4px 6px;
+    padding: 4px 3px;
+    border-top: 1px solid var(--ec-line);
+    background: var(--ec-bg);
+  }
+  #event-coordinator #ec-list-setup > .ec-controls > label {
+    flex: 1 1 0;
+    width: auto;
+    font-size: 11px;
+  }
+  #event-coordinator #ec-list-setup > .ec-controls :is(input, select) {
+    min-height: 30px;
+  }
+  #event-coordinator #ec-list-setup > .ec-controls > .ec-generation-note {
+    font-size: 11px;
+  }
+}

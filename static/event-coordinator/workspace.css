@@ -50,6 +50,7 @@
     #event-coordinator tr.ec-draft-row td:first-child{box-shadow:inset 3px 0 var(--ec-accent)}
     #event-coordinator .ec-conflict{color:var(--ec-alert);font-size:12px}
     #event-coordinator .ec-conflict[hidden]{display:none}
+    #event-coordinator #ec-account-capacity{margin:0;color:var(--ec-alert)}
     #event-coordinator .ec-sheet{overflow-x:auto;border-top:1px solid var(--ec-line)}
     #event-coordinator .ec-sheet table{min-width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12px}
     #event-coordinator th{padding:9px 7px;color:var(--ec-muted);font-weight:400;text-align:left;background:var(--ec-soft);border-bottom:1px solid var(--ec-line)}
@@ -239,7 +240,18 @@
     #event-coordinator #ec-settings-people{flex:1;min-height:0;grid-template-rows:auto minmax(0,1fr) auto}
     #event-coordinator #ec-settings-people .ec-source-layout{min-height:0;grid-template-rows:minmax(0,1fr)}
     #event-coordinator .ec-source-directory{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;align-self:stretch}
+    #event-coordinator .ec-directory-with-placeholder{grid-template-rows:auto auto minmax(0,1fr)}
+    #event-coordinator #ec-placeholder-person{justify-self:stretch;margin:5px 0 7px;text-align:left}
     #event-coordinator #ec-source-list,#event-coordinator #ec-source-editor{min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+    #event-coordinator #ec-source-editor:has(#ec-placeholder-roster){grid-template-rows:minmax(0,1fr);align-content:stretch}
+    #event-coordinator #ec-placeholder-roster{display:grid;grid-template-rows:auto auto minmax(0,1fr);min-height:0;gap:10px}
+    #event-coordinator #ec-placeholder-roster h2,#event-coordinator #ec-placeholder-roster p{margin:0}
+    #event-coordinator .ec-placeholder-toolbar,#event-coordinator .ec-placeholder-toolbar label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+    #event-coordinator #ec-placeholder-summary{color:var(--ec-muted);font-size:12px}
+    #event-coordinator #ec-placeholder-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;color:var(--ec-muted)}
+    #event-coordinator .ec-placeholder-row{display:flex;align-items:center;gap:9px;min-height:44px;padding:5px 7px;border-bottom:1px solid var(--ec-line);cursor:pointer}
+    #event-coordinator .ec-placeholder-row span{min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
+    #event-coordinator .ec-placeholder-row strong{color:var(--ec-text);font-weight:600}
     #event-coordinator #ec-source-editor{overflow-anchor:none}
     #event-coordinator .ec-person-row,#event-coordinator .ec-address-row{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:1px solid transparent;background:none}
     #event-coordinator .ec-person-row{font-weight:650;margin-top:6px}
